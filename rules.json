@@ -16,7 +16,7 @@
     "creator5_beeper": "creator5_remote_beeper"
   },
   "soc_only_sections": ["creator5_beeper", "danger_options", "c5_mcu_flash"],
-  "sbc_only_sections": ["creator5_remote_beeper", "temperature_sensor host_pi"],
+  "sbc_only_sections": ["creator5_remote_beeper", "temperature_sensor host_pi", "include plugins/*.cfg"],
   "ignore_files": ["grumpyscreen.cfg", "plugins/**", "printer-*.cfg", "*variables.cfg"],
   "soc_only_files": ["ace/*", "grumpyscreen.cfg", "printer.dryer.cfg"],
   "soc_patterns": [

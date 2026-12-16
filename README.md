@@ -2,6 +2,8 @@
 
 A web tool for the **Flashforge Creator 5 / 5 Pro** running OpenCreator that keeps the Klipper configuration of the **SBC** (Raspberry Pi, Radxa, Orange Pi... used in **tunneled mode**) aligned with the official **SoC configuration** published in [opencreator-fs](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs) (`fs/usr/data/config`).
 
+Native C daemon: **~740 kB RAM** on the printer.
+
 Think of it as a small **Beyond Compare for Klipper configs**:
 
 - it compares the two configurations **file by file** and **section by section / macro by macro** (`[stepper_x]`, `[gcode_macro START_PRINT]`, `[include ...]`, ...);
@@ -30,6 +32,8 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
   - [Right-click menu](#right-click-menu)
   - [Editing a line](#editing-a-line)
   - [Toolbar](#toolbar)
+- [Your own settings: my-printer.cfg](#your-own-settings-my-printercfg)
+- [Editing SBC files and new files](#editing-sbc-files-and-new-files)
 - [Saving to the SBC](#saving-to-the-sbc)
 - [Warnings](#warnings)
 - [Backups and restore](#backups-and-restore)
@@ -91,7 +95,7 @@ http://opencreatorsoc.local:8791/      (with opencreator-mdns)
 
 The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
 
-The header shows the versions of the daemon and of the page (`v1.1.4 / ui 1.1.4`): if a number is older than expected, the daemon or the page was not updated.
+The header shows the versions of the daemon and of the page (`v1.2.0 / ui 1.2.0`): if a number is older than expected, the daemon or the page was not updated.
 
 ---
 
@@ -252,6 +256,43 @@ Home / End follow the wrapped line on screen, like any editor with word wrap; Ct
 
 ---
 
+## Your own settings: my-printer.cfg
+
+As the [OpenCreator guide](https://opencreatorcfw.github.io/cfw/configs-guide/overrides/) explains, the clean way to change settings is a file of your own, `my-printer.cfg`, included at the end of `printer.cfg`: Klipper merges sections with the same name and the value read last wins, so the shipped files stay untouched and **OC updates never create `.conflict` files** for your changes. Editing the shipped files works too (that's what *Apply to SBC copy* does), but an update that touches the same lines writes a `.conflict` file beside it.
+
+oc-cfg-sync helps with both:
+
+- **Setup**: if `my-printer.cfg` is missing on the SBC, or `printer.cfg` does not include it, a yellow box at the top of the file list offers **Create it + include...** / **Add the include...**. It shows exactly what changes and, after confirmation (with backups), creates the file with a short header and adds `[include my-printer.cfg]` to `printer.cfg` just above the `SAVE_CONFIG` block, right below `[include plugins/*.cfg]` if oc-plugin put it there:
+
+  ```
+  [include plugins/*.cfg]
+  [include my-printer.cfg]
+
+  #*# <---------------------- SAVE_CONFIG ---------------------->
+  ```
+
+- **Save to my-printer.cfg...** in the compare view: prepare the section on the SBC side as you want it (copy lines from the SoC, edit), then press it instead of *Apply*. The section is written to `my-printer.cfg` (replacing the same section there, or added at the end) and **the shipped file is not changed**. The dialog shows exactly what is written:
+  - **only the options that differ** from the current shipped version (recommended, as in the guide: only the options you list change). Untick to write the whole section;
+  - a macro is always written whole (its `gcode` is a single option, and a macro defined again replaces the shipped one);
+  - **calibration values**: `SAVE_CONFIG` refuses to save an option that comes from an included file. If the section has options that `SAVE_CONFIG` already stores in `printer.cfg` (e.g. `[extruder]` `pid_kp`, `[probe]` `z_offset`), they are listed and left out by default.
+- `my-printer.cfg` is always first in the file list, marked *your override file* (*not included!* if the include is missing). In `printer.cfg`, `[include my-printer.cfg]` and `[include plugins/*.cfg]` are shown as *SBC-only (rules)*.
+- The file name can be changed in [Settings](#settings).
+
+Remember that an override can only change options: it cannot remove a section or an option. To turn something off, comment it out where it is.
+
+---
+
+## Editing SBC files and new files
+
+Every SBC file can be edited directly:
+
+- **Edit** (files only on the SBC, like `my-printer.cfg`) or **Edit SBC file** (files on both sides) opens the file in a single-pane editor that works exactly like the SBC side of the compare view: click / drag / Ctrl / Shift to select lines, right-click to delete lines or insert an empty line, double-click to edit a line, Enter for a new line below, Backspace to join, paste of several lines, Esc to stop, Undo.
+- The `SAVE_CONFIG` block is not shown in the editor and is kept as it is.
+- **Save to SBC...** shows the changes, makes a backup and writes the file. **Close** asks before dropping unsaved editor changes.
+- **+ New file** (top of the file list) creates a new `.cfg` on the SBC (also in a subfolder, e.g. `extra/macros.cfg`): it opens in the editor and is written on **Save to SBC**. A new file is used by Klipper only if a config includes it; for `my-printer.cfg` use the yellow box, which adds the include too.
+
+---
+
 ## Saving to the SBC
 
 **Save to SBC...** (top right of a file, enabled when the file has unsaved changes) opens a summary of every change in the file (`-` line now on the SBC, `+` new line, a few lines of context) plus the [warnings](#warnings) about the new lines. On **Save to SBC**:
@@ -310,6 +351,7 @@ Asks the SBC's Moonraker for the printer state and, after confirmation, sends `P
 
 | Setting | Default | Notes |
 |---|---|---|
+| **Override file** | `my-printer.cfg` | Your own settings file on the SBC, see [my-printer.cfg](#your-own-settings-my-printercfg). |
 | **Text size** | +2 | -2 to +10 points over the base size. Applied at once, kept in this browser (Cancel restores the old size). |
 | **Files / folders to ignore** | from `rules.json` | One pattern per line, see [Ignored files](#ignored-files). **Restore defaults** puts back the list from `rules.json`. Applied at once. |
 | **SoC repository** | `FlashForge-C5-Modding-Group/opencreator-fs` | `owner/repo` on GitHub, e.g. your fork. |
@@ -332,7 +374,7 @@ Settings (except text size) are stored on the printer in `/usr/data/opencreator/
 | `serial_map` | Section → `serial:` value on the SBC. Default: `[mcu]` → `/dev/ttyGS0`, `[mcu eheaterboard]` → `/dev/ttyGS1`, `[mcu eboard]` → `/dev/ttyGS2`, `[mcu levelboard]` → `/dev/ttyGS3`. |
 | `section_pairs` | SoC section → SBC section that replaces it (*tunnel equivalent*). Default: `creator5_beeper` → `creator5_remote_beeper`. |
 | `soc_only_sections` | Sections that normally stay off the SBC: `creator5_beeper`, `danger_options`, `c5_mcu_flash`. |
-| `sbc_only_sections` | Sections the tunnel needs: `creator5_remote_beeper`, `temperature_sensor host_pi`. |
+| `sbc_only_sections` | Sections the tunnel needs: `creator5_remote_beeper`, `temperature_sensor host_pi`, `include plugins/*.cfg` (the override include is added automatically). |
 | `ignore_files` | Default ignore list (see below). |
 | `soc_only_files` | Files that normally stay off the SBC: `ace/*`, `grumpyscreen.cfg`, `printer.dryer.cfg`. |
 | `soc_patterns` | `{"re": regex, "msg": text}` warnings for content going to the SBC. |
@@ -369,7 +411,7 @@ Pattern syntax: `*` any name (one folder level), `**` any number of folders, `?`
                                               └── SBC Moonraker /server/files (root=config) ⇄ /tmp/oc-cfg-sync/sbc
 ```
 
-- **Daemon** (`src/oc_cfg_sync.c`, static C, single process, ~600 KB): serves the page and moves files. **Check diff** makes one GitHub API call for the file list (`git/trees/<branch>?recursive=1`) and then downloads each `.cfg` from `raw.githubusercontent.com`; it lists and downloads the SBC files through Moonraker. Saves, deletes, backups and restarts go through Moonraker too. A failed download never replaces the previous good copy.
+- **Daemon** (`src/oc_cfg_sync.c`, static C, single process, ~600 KB binary, **~740 kB RAM** measured on a Creator 5 Pro, `VmRSS` = `VmHWM`): serves the page and moves files. **Check diff** makes one GitHub API call for the file list (`git/trees/<branch>?recursive=1`) and then downloads each `.cfg` from `raw.githubusercontent.com`; it lists and downloads the SBC files through Moonraker. Saves, deletes, backups and restarts go through Moonraker too. A failed download never replaces the previous good copy.
 - **Page** (`web/index.html`, no external libraries): parsing into sections, rules, statuses, alignment (LCS diff), merge and every confirmation run in the browser, so the daemon uses almost no RAM or CPU on the printer.
 
 ---
@@ -442,7 +484,7 @@ It needs `git`, `gcc`, `curl`, `python3`, Playwright (`pip install playwright`) 
 - builds the daemon natively into `test/work/` (`bin/` is left alone);
 - starts a fake GitHub API (file list) and a fake Moonraker (`test/fake_moonraker.py`) over a copy of `opencreator-tunnel/pi/config`, plus files that must be ignored;
 - `test_api.py`: fetch, file serving, path traversal refused, save with backup, delete, printer state, settings;
-- `test_ui.py` (headless Chrome): ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
+- `test_ui.py` (headless Chrome): my-printer.cfg setup (file + include below `[include plugins/*.cfg]`, SAVE_CONFIG untouched), Save to my-printer.cfg (only changed options, calibration options left out, shipped file unchanged), single-pane editor, new file, ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
 
 `test/work/` is git-ignored.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """UI tests in headless Chrome (run by run_tests.sh)."""
-import asyncio, os, sys
+import asyncio, os, re, sys
 from playwright.async_api import async_playwright
 BASE, W = sys.argv[1], sys.argv[2]
 CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if os.path.exists(p)), None)
@@ -130,10 +130,97 @@ async def main():
         await pg.reload(); await pg.wait_for_selector("header")
         check("text size remembered", await fs() == "18px")
         await pg.screenshot(path=os.path.join(W, "text_size.png"))
+        await override_tests(pg)
         check("no JS errors", not errs)
         if errs:
             print("   ", errs)
         await b.close()
+
+async def ok_modal(pg):
+    await pg.wait_for_selector(".modal-bg")
+    await pg.click(".modal-bg .mf button:last-child")
+
+async def close_info(pg):
+    await pg.wait_for_selector(".modal-bg")
+    await pg.click(".modal-bg .mf button")
+
+async def override_tests(pg):
+    sbc = os.path.join(W, "sbcroot")
+    printer_before = open(os.path.join(sbc, "printer.cfg")).read()
+    save_block = printer_before[printer_before.index("#*# <----"):]
+    await pg.click("#bCheck")
+    if await pg.query_selector(".modal-bg"):
+        await pg.click(".modal-bg .mf button:last-child")
+    await pg.wait_for_selector("#files .banner")
+    check("override banner when my-printer.cfg is missing", "my-printer.cfg" in await pg.inner_text("#files .banner"))
+    await pg.screenshot(path=os.path.join(W, "shot_banner.png"))
+    await pg.click("#bOvr"); await ok_modal(pg)
+    await pg.wait_for_function("!document.querySelector('#files .banner')")
+    ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
+    pr = open(os.path.join(sbc, "printer.cfg")).read()
+    check("my-printer.cfg created", ovr.startswith("# my-printer.cfg"))
+    check("include right below [include plugins/*.cfg]", "[include plugins/*.cfg]\n[include my-printer.cfg]\n\n#*# <----" in pr)
+    check("SAVE_CONFIG block untouched", pr.endswith(save_block))
+    check("override file listed first", (await pg.get_attribute("#files .f", "data-rel")) == "my-printer.cfg")
+
+    await pg.click('#files .f[data-rel="printer.cfg"]')
+    st = await pg.locator("table.sec tr", has_text="include my-printer.cfg").inner_text()
+    check("include rows are SBC-only by rules", "SBC-only (rules)" in st and
+          "SBC-only (rules)" in await pg.locator("table.sec tr", has_text="include plugins/*.cfg").inner_text())
+    # compare [extruder] in printer.cfg, change max_temp, add a calibration option, save to override
+    await pg.click('#files .f[data-rel="printer.cfg"]')
+    row = pg.locator("table.sec tr").filter(has=pg.locator("td.name", has_text=re.compile(r"^\s*\[extruder\]")))
+    await row.locator('button[data-a="cmp"]').click()
+    await pg.wait_for_selector("#bcBody table")
+    i = await pg.evaluate("[...document.querySelectorAll('#bcBody tr')].findIndex(tr => tr.querySelector('td.c.r').innerText.startsWith('max_temp'))")
+    cell = pg.locator(f'#bcBody tr[data-i="{i}"] td.c.r')
+    await cell.dblclick()
+    await pg.keyboard.press("Control+A"); await pg.keyboard.type("max_temp: 340")
+    await pg.keyboard.press("End"); await pg.keyboard.press("Enter"); await pg.keyboard.type("pid_kp: 1")
+    await pg.keyboard.press("Escape")
+    await pg.click("#bcOvr")
+    await pg.wait_for_selector("#ovrPrev")
+    prev = await pg.inner_text("#ovrPrev")
+    await pg.screenshot(path=os.path.join(W, "shot_override.png"))
+    check("override: only changed options", "max_temp: 340" in prev and "pressure_advance" not in prev)
+    check("override: calibration option left out", "pid_kp" not in prev)
+    await pg.click(".modal-bg .mf button:last-child")
+    await close_info(pg)
+    ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
+    check("override: section written", "[extruder]\nmax_temp: 340" in ovr and "pid_kp" not in ovr)
+    check("override: printer.cfg not changed", "max_temp: 350" in open(os.path.join(sbc, "printer.cfg")).read())
+
+    # edit my-printer.cfg in the single-pane editor
+    await pg.click('#files .f[data-rel="my-printer.cfg"]')
+    await pg.click("#bEdit"); await pg.wait_for_selector("#bcBody table")
+    check("editor: single pane", await pg.eval_on_selector_all("#bcBody td.c.l", "e => e.filter(x => x.offsetParent).length") == 0)
+    n = await pg.locator("#bcBody tr").count()
+    last = pg.locator(f'#bcBody tr[data-i="{n - 1}"] td.c.r')
+    await last.dblclick(); await pg.keyboard.press("Control+End")
+    for t in ("", "[gcode_macro TEST_X]", "gcode:", "    M117 hi"):
+        await pg.keyboard.press("Enter"); await pg.keyboard.type(t)
+    await pg.keyboard.press("Escape")
+    await pg.screenshot(path=os.path.join(W, "shot_editor.png"))
+    # drag-select two lines and delete them via right-click, then undo
+    a = await pg.locator('#bcBody tr[data-i="0"] td.c.r').bounding_box()
+    await pg.mouse.move(a["x"] + 40, a["y"] + 5); await pg.mouse.down()
+    await pg.mouse.move(a["x"] + 40, a["y"] + 5 + a["height"] * 1.2, steps=8); await pg.mouse.up()
+    check("editor: drag selects", await pg.eval_on_selector_all("#bcBody td.c.r.sel", "e => e.length") == 2)
+    await pg.locator('#bcBody tr[data-i="0"] td.c.r').click(button="right"); await pg.click("#ctx div[data-k='0']")
+    await pg.click("#bcUndo")
+    await pg.click("#bcSaveFile"); await ok_modal(pg); await close_info(pg)
+    ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
+    check("editor: saved", "[gcode_macro TEST_X]\ngcode:\n    M117 hi" in ovr and ovr.startswith("# my-printer.cfg"))
+
+    # new file
+    await pg.click("#bNewFile"); await pg.wait_for_selector("#nfName")
+    await pg.fill("#nfName", "extra/test-new.cfg"); await pg.click(".modal-bg .mf button:last-child")
+    await pg.wait_for_selector("#bcBody table")
+    await pg.locator('#bcBody tr[data-i="0"] td.c.r').dblclick(); await pg.keyboard.type("[test_new]")
+    await pg.keyboard.press("Escape")
+    await pg.click("#bcSaveFile"); await ok_modal(pg); await close_info(pg)
+    check("new file saved", open(os.path.join(sbc, "extra/test-new.cfg")).read() == "[test_new]\n")
+    check("new file listed", await pg.locator('#files .f[data-rel="extra/test-new.cfg"]').count() == 1)
 
 asyncio.run(main())
 if fails:

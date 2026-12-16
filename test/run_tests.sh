@@ -24,6 +24,14 @@ mkdir -p sbcroot/plugins sbcroot/.opencreator-updater          # must be ignored
 echo "[x]" > sbcroot/plugins/foo.cfg
 echo "[y]" > sbcroot/.opencreator-updater/u.cfg
 echo "[z]" > sbcroot/printer-20261201_120000.cfg
+# as on an SBC with oc-plugin: [include plugins/*.cfg] right above SAVE_CONFIG
+python3 - sbcroot/printer.cfg <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+m = "#*# <---------------------- SAVE_CONFIG"
+s = s.replace(m, "[include plugins/*.cfg]\n\n" + m, 1)
+open(p, "w").write(s)
+PY
 mkdir -p sbcroot/.opencreator-updater/base && echo "[b]" > sbcroot/.opencreator-updater/base/printer.cfg
 
 api="api/repos/FlashForge-C5-Modding-Group/opencreator-fs/git/trees"

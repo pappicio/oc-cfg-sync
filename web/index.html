@@ -65,6 +65,11 @@ table{border-collapse:collapse;width:100%}
 .bct td.gap{background:repeating-linear-gradient(45deg,#1b1d23,#1b1d23 4px,#22252c 4px,#22252c 8px);cursor:default}
 .bct td.sel{box-shadow:inset 3px 0 0 var(--accent);background-color:#2d3a55 !important}
 .bct td.ln.sel{background:#2d3a55;color:#fff}
+.bct.single td.l,.bct.single td.mid{display:none}
+.banner{margin:8px;padding:8px;border:1px solid var(--yellow);border-radius:6px;background:#2a2312;font-size:calc(12px + var(--fd))}
+.banner button{margin-top:6px}
+#files .f.ovr .n{color:var(--accent)}
+.ftools{padding:8px;border-bottom:1px solid var(--line);display:flex;gap:6px}
 #ctx{position:fixed;z-index:40;background:var(--panel2);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.5);padding:4px 0;min-width:200px}
 #ctx div{padding:6px 14px;cursor:pointer;font-size:calc(13px + var(--fd))} #ctx div:hover{background:var(--accent);color:#fff}
 #ctx div.dis{opacity:.4;pointer-events:none}
@@ -105,7 +110,8 @@ input[type=text],input[type=password]{width:100%;background:#101216;color:var(--
 "use strict";
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let RULES = null, LISTS = null, FILES = {}, CUR = null, OPEN = null, SETTINGS = {};
+let RULES = null, LISTS = null, FILES = {}, CUR = null, OPEN = null, SETTINGS = {}, EDIT = null;
+const OVR = () => SETTINGS.override || "my-printer.cfg";
 function textSize() { try { const v = localStorage.getItem("oc_cfg_sync_fd"); return v === null ? 2 : +v; } catch (e) { return 2; } }
 function setTextSize(v) {
   document.documentElement.style.setProperty("--fd", v + "px");
@@ -321,7 +327,8 @@ function analyze(rel) {
   // SBC-only sections, placed after the previous SBC section shown
   B.secs.forEach((b, bi) => {
     if (usedB.has(b.key) || amap.has(b.key)) return;
-    const row = { key: b.key, a: null, b, st: inList(RULES.sbc_only_sections, b.key) ? "sbcrule" : "sbconly" };
+    const sbcOwn = inList(RULES.sbc_only_sections, b.key) || baseKey(b.key) === "include " + OVR().toLowerCase();
+    const row = { key: b.key, a: null, b, st: sbcOwn ? "sbcrule" : "sbconly" };
     let pos = -1;
     for (let k = bi - 1; k >= 0 && pos < 0; k--) pos = rows.findIndex(r => r.b && r.b.key === B.secs[k].key);
     rows.splice(pos + 1, 0, row);
@@ -333,6 +340,8 @@ function analyze(rel) {
 }
 function fileSummary(rel) {
   const f = FILES[rel];
+  if (f.soc == null && f.orig == null) return { icon: "s-add", text: "new file, not saved yet" };
+  if (rel === OVR()) return { icon: "s-sbconly", text: "your override file" + (overrideState().included ? "" : " (not included!)") };
   if (f.soc == null) return { icon: "s-sbconly", text: "only on SBC" };
   if (f.work == null) return { icon: socOnlyFile(rel) ? "s-rule" : "s-add", text: socOnlyFile(rel) ? "SoC-only file (rules)" : "only on SoC" };
   const { rows } = analyze(rel);
@@ -355,8 +364,9 @@ async function loadAll(fetchFirst) {
     else LISTS = await api("/api/list");
     $("#info").innerHTML = `SoC: <b>${esc(LISTS.source)}</b> &rarr; SBC: <b>${esc(LISTS.moonraker)}</b>`;
     if (LISTS.error) await alertBox("Problems", `<pre>${esc(LISTS.error)}</pre>`);
-    const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].filter(r => !ignored(r)).sort((a, b) => (a.includes("/") - b.includes("/")) || a.localeCompare(b));
-    FILES = {};
+    const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].filter(r => !ignored(r))
+      .sort((a, b) => (b === OVR()) - (a === OVR()) || (a.includes("/") - b.includes("/")) || a.localeCompare(b));
+    FILES = {}; EDIT = null; MERGE = null; OPEN = null;
     let i = 0;
     for (const rel of all) {
       busy(`Reading files ${++i}/${all.length}`);
@@ -373,13 +383,20 @@ async function loadAll(fetchFirst) {
 /* ---------------- render ---------------- */
 function renderFiles() {
   const el = $("#files");
-  const rels = Object.keys(FILES).filter(r => !ignored(r));
-  if (!rels.length) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
-  el.innerHTML = rels.map(rel => {
+  const rels = Object.keys(FILES).filter(r => !ignored(r)).sort((a, b) => (b === OVR()) - (a === OVR()));
+  if (!LISTS || (!rels.length && !LISTS.sbc.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
+  let h = `<div class="ftools"><button id="bNewFile">+ New file</button></div>`;
+  const o = overrideState();
+  if (!o.exists) h += `<div class="banner">&#9888; <b>${esc(OVR())}</b> not found on the SBC: your own settings go there, so OC updates never conflict with them.<br><button id="bOvr">Create it + include...</button></div>`;
+  else if (!o.included) h += `<div class="banner">&#9888; <b>[include ${esc(OVR())}]</b> is missing in printer.cfg: Klipper does not read it.<br><button id="bOvr">Add the include...</button></div>`;
+  h += rels.map(rel => {
     const s = fileSummary(rel);
-    return `<div class="f${rel === CUR ? " sel" : ""}" data-rel="${esc(rel)}"><span class="dot ${s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span></span></div>`;
+    return `<div class="f${rel === CUR ? " sel" : ""}${rel === OVR() ? " ovr" : ""}" data-rel="${esc(rel)}"><span class="dot ${s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span></span></div>`;
   }).join("");
-  el.querySelectorAll(".f").forEach(d => d.onclick = () => { CUR = d.dataset.rel; OPEN = null; MERGE = null; renderFiles(); renderFile(CUR); });
+  el.innerHTML = h;
+  el.querySelectorAll(".f").forEach(d => d.onclick = () => { CUR = d.dataset.rel; OPEN = null; MERGE = null; EDIT = null; renderFiles(); renderFile(CUR); });
+  $("#bNewFile").onclick = newFile;
+  if ($("#bOvr")) $("#bOvr").onclick = () => setupOverride();
 }
 function legend() {
   return `<div class="legend">` + Object.keys(ST).map(k => `<span><span class="dot ${ST[k][0]}"></span>${ST[k][1]}</span>`).join("") + `</div>`;
@@ -387,6 +404,7 @@ function legend() {
 function renderFile(rel) {
   const f = FILES[rel], v = $("#view");
   const head = `<div class="fhead"><h2>${esc(rel)}</h2>`;
+  if (EDIT === rel && f.work != null) { renderEditor(rel); return; }
   if (f.work == null) {
     const so = socOnlyFile(rel);
     v.innerHTML = head + `</div><p>${so ? "<b>SoC-only file</b> by rules: normally not used on the SBC." : "This file exists only on the SoC."}</p>
@@ -395,14 +413,19 @@ function renderFile(rel) {
     return;
   }
   if (f.soc == null) {
-    v.innerHTML = head + `</div><p>This file exists only on the SBC (your own, or not in the SoC config).</p>
+    const what = rel === OVR() ? "Your override file: what you put here wins over the OpenCreator files (included last in printer.cfg)."
+      : f.orig == null ? "New file, not saved on the SBC yet." : "This file exists only on the SBC (your own, or not in the SoC config).";
+    v.innerHTML = head + (f.dirty ? `<span class="dirty">&#9679; modified, not saved</span>` : "") + `</div><p>${what}</p>
+      <button class="primary" id="bEdit">Edit</button> <button id="bSaveF" ${f.dirty ? "" : "disabled"}>Save to SBC...</button>
       <button class="danger" id="bDelFile">Delete from SBC...</button><pre>${esc(f.work)}</pre>`;
+    $("#bEdit").onclick = () => { EDIT = rel; MERGE = null; renderFile(rel); };
+    $("#bSaveF").onclick = () => saveFile(rel);
     $("#bDelFile").onclick = () => deleteFile(rel);
     return;
   }
   const { rows, B } = analyze(rel);
   let html = head + (f.dirty ? `<span class="dirty">&#9679; modified, not saved</span>` : "") +
-    `<span style="flex:1"></span><button id="bRevert" ${f.dirty ? "" : "disabled"}>Revert</button>
+    `<span style="flex:1"></span><button id="bEdit">Edit SBC file</button><button id="bRevert" ${f.dirty ? "" : "disabled"}>Revert</button>
      <button class="primary" id="bSave" ${f.dirty ? "" : "disabled"}>Save to SBC...</button></div>` + legend();
   html += `<table class="sec">`;
   rows.forEach((r, i) => {
@@ -424,6 +447,7 @@ function renderFile(rel) {
   html += `</table>`;
   v.innerHTML = html;
   $("#bSave").onclick = () => saveFile(rel);
+  $("#bEdit").onclick = () => { EDIT = rel; OPEN = null; MERGE = null; renderFile(rel); };
   $("#bRevert").onclick = async () => { if (await confirmBox("Revert", "Drop all changes to this file?", "Revert", "danger")) { f.work = f.orig; f.dirty = false; OPEN = null; renderFiles(); renderFile(rel); } };
   v.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => rowAction(rel, rows[+b.dataset.i], b.dataset.a));
   v.querySelectorAll("tr[data-row]").forEach(tr => tr.ondblclick = e => {
@@ -516,7 +540,7 @@ function renderMerge(rel, r) {
   box.innerHTML = `<div class="tb">
       <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click on SoC: <b>Copy to SBC</b>. Double-click a line to edit it (Enter = new line, Esc = done).</span>
       <button id="bcUndo">Undo</button><button id="bcRealign">Realign</button><button id="bcAll">All SoC &rarr; SBC</button>
-      <button id="bcClose">Close</button><button class="primary" id="bcApply">Apply to SBC copy...</button></div>
+      <button id="bcClose">Close</button>${r.top ? "" : `<button id="bcOvr">Save to ${esc(OVR())}...</button>`}<button class="primary" id="bcApply">Apply to SBC copy...</button></div>
     <div class="cap"><div>SoC (tunnel rules applied; edits here are not saved)</div><div>SBC (result)</div></div>
     <div id="bcBody"></div>`;
   drawBC();
@@ -528,6 +552,7 @@ function renderMerge(rel, r) {
   };
   $("#bcAll").onclick = () => { snap(); MERGE.rows.forEach(x => x.r = x.l); dropEmpty(); clearSel(); drawBC(); };
   $("#bcClose").onclick = () => { OPEN = null; MERGE = null; renderFile(rel); };
+  if ($("#bcOvr")) $("#bcOvr").onclick = () => saveToOverride(rel, r, MERGE.rows.filter(x => x.r !== null).map(x => x.r));
   $("#bcApply").onclick = async () => {
     const lines = MERGE.rows.filter(x => x.r !== null).map(x => x.r);
     while (lines.length && isBlank(lines[lines.length - 1])) lines.pop();
@@ -552,10 +577,10 @@ function snap() { MERGE.undo.push(MERGE.rows.map(x => ({ l: x.l, r: x.r }))); if
 function clearSel() { MERGE.sel.l.clear(); MERGE.sel.r.clear(); }
 function dropEmpty() { MERGE.rows = MERGE.rows.filter(x => x.l !== null || x.r !== null); }
 function drawBC(focus) {
-  let nl = 0, nr = 0, h = `<table class="bct">`;
+  let nl = 0, nr = 0, h = `<table class="bct${MERGE.mode === "file" ? " single" : ""}">`;
   MERGE.rows.forEach((x, i) => {
     const sl = MERGE.sel.l.has(i) ? " sel" : "", sr = MERGE.sel.r.has(i) ? " sel" : "";
-    h += `<tr class="${rowClass(x)}" data-i="${i}">
+    h += `<tr class="${MERGE.mode === "file" ? "" : rowClass(x)}" data-i="${i}">
       <td class="ln${sl}" data-s="l">${x.l !== null ? ++nl : ""}</td>
       <td class="c l${x.l === null ? " gap" : ""}${sl}" data-s="l" spellcheck="false">${x.l !== null ? esc(x.l) : ""}</td>
       <td class="mid"></td>
@@ -579,7 +604,7 @@ function drawBC(focus) {
     MERGE._typing = false;
     if (e.target.removeAttribute) e.target.removeAttribute("contenteditable");
     const tr = e.target.closest("tr");
-    if (tr) tr.className = rowClass(MERGE.rows[+tr.dataset.i]);
+    if (tr) tr.className = MERGE.mode === "file" ? "" : rowClass(MERGE.rows[+tr.dataset.i]);
   });
   tbl.onkeydown = onBCKey;
   tbl.onpaste = onBCPaste;
@@ -755,6 +780,204 @@ function onBCPaste(e) {
   drawBC({ i: i + add.length, s: side, at: t[t.length - 1].length });
 }
 
+/* ---------------- SBC file editor (single pane, same mouse/keys as compare) ---------------- */
+function renderEditor(rel) {
+  const f = FILES[rel], v = $("#view");
+  const P = parseCfg(f.work);
+  const save = P.save;
+  if (!MERGE || MERGE.mode !== "file" || MERGE.rel !== rel) {
+    const body = f.work.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+    const lines = save.length ? body.slice(0, body.length - save.length) : body;
+    if (f.work === "") lines.length = 0;
+    const rows = lines.map(l => ({ l: null, r: l }));
+    if (!rows.length) rows.push({ l: null, r: "" });
+    MERGE = { rel, key: "__file__", mode: "file", save, rows, sel: { l: new Set(), r: new Set() }, anchor: { l: 0, r: 0 }, undo: [] };
+  }
+  v.innerHTML = `<div class="fhead"><h2>${esc(rel)}</h2><span class="dirty">editing the SBC file</span></div>
+    <div class="bc" id="mergeBox"><div class="tb">
+      <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click: delete or insert lines. Double-click a line to edit it (Enter = new line, Esc = done).</span>
+      <button id="bcUndo">Undo</button><button id="bcClose">Close</button><button class="primary" id="bcSaveFile">Save to SBC...</button></div>
+      <div id="bcBody"></div>
+      ${save.length ? `<div class="cap"><div>+ SAVE_CONFIG block (${save.length} lines): kept as it is</div></div>` : ""}</div>`;
+  drawBC();
+  $("#bcUndo").onclick = () => { if (MERGE.undo.length) { MERGE.rows = MERGE.undo.pop(); clearSel(); drawBC(); } };
+  $("#bcClose").onclick = async () => {
+    if (editorText() !== f.work && !await confirmBox("Close editor", "Drop the changes made in the editor?", "Drop", "danger")) return;
+    EDIT = null; MERGE = null; renderFile(rel);
+  };
+  $("#bcSaveFile").onclick = async () => {
+    const before = f.work;
+    f.work = editorText();
+    f.dirty = f.work !== (f.orig || "");
+    if (!f.dirty) { await alertBox("Save", "No changes."); return; }
+    const ok = await saveFile(rel);
+    if (ok) { EDIT = null; MERGE = null; renderFiles(); renderFile(rel); }
+    else { f.work = before; f.dirty = f.work !== (f.orig || ""); }
+  };
+}
+function editorText() {
+  const lines = MERGE.rows.filter(x => x.r !== null).map(x => x.r);
+  while (lines.length && isBlank(lines[lines.length - 1]) && MERGE.save.length) lines.pop();
+  if (MERGE.save.length) lines.push("", ...MERGE.save);
+  const t = lines.join("\n");
+  return t.trim() ? t + "\n" : "";
+}
+
+/* ---------------- override file (my-printer.cfg) ---------------- */
+function overrideState() {
+  const o = FILES[OVR()], p = FILES["printer.cfg"];
+  const exists = !!(o && o.orig != null);
+  const inc = "include " + OVR().toLowerCase();
+  const included = !!(p && p.work != null && parseCfg(p.work).secs.some(x => baseKey(x.key) === inc));
+  return { exists, included, hasPrinter: !!(p && p.work != null) };
+}
+function withInclude(text) {
+  const P = parseCfg(text);
+  const blk = blockFrom(["[include " + OVR() + "]"], [""]);
+  const pi = P.secs.findIndex(x => baseKey(x.key) === "include plugins/*.cfg");
+  if (pi >= 0) {
+    // right below [include plugins/*.cfg], no blank line between them (as in the OpenCreator guide)
+    const t = tail(P.secs[pi]);
+    P.secs[pi].lines = P.secs[pi].lines.slice(0, P.secs[pi].lines.length - t.length);
+    blk.lines = [blk.lines[0], ...(t.length ? t : [""])];
+    P.secs.splice(pi + 1, 0, blk);
+  } else {
+    const last = P.secs[P.secs.length - 1];
+    if (last && !isBlank(last.lines[last.lines.length - 1])) last.lines.push("");
+    else if (!last && P.pre.length && !isBlank(P.pre[P.pre.length - 1])) P.pre.push("");
+    P.secs.push(blk);
+  }
+  return serialize(P);
+}
+async function setupOverride() {
+  const o = overrideState(), ovr = OVR();
+  if (!o.hasPrinter) { await alertBox(ovr, "printer.cfg not found on the SBC: press Check diff."); return false; }
+  const p = FILES["printer.cfg"];
+  if (p.dirty) { await alertBox(ovr, "printer.cfg has unsaved changes: save or revert them first."); return false; }
+  const newOvr = `# ${ovr}: your own settings. Included last in printer.cfg, so they win over the\n# OpenCreator files and updates never conflict with them. Only list what you change.\n# Don't put calibration values here (PID, z_offset, input shaper, bed mesh): SAVE_CONFIG stores them.\n`;
+  const newPrinter = o.included ? null : withInclude(p.work);
+  let html = "";
+  if (!o.exists) html += `<p>Create <b>${esc(ovr)}</b> on the SBC:</p><pre>${esc(newOvr)}</pre>`;
+  if (newPrinter) html += `<p>Add the include to <b>printer.cfg</b>, just above the SAVE_CONFIG block (below <code>[include plugins/*.cfg]</code> if present):</p>` +
+    unifiedHtml(p.work.replace(/\n$/, "").split("\n"), newPrinter.replace(/\n$/, "").split("\n"));
+  if (!html) return true;
+  if (!await confirmBox("Set up " + ovr, html + "<p>Backups are made first. Restart Klipper afterwards.</p>", "Do it")) return false;
+  if (!o.exists) {
+    if (!await doSave(ovr, newOvr)) return false;
+    FILES[ovr] = Object.assign(FILES[ovr] || { soc: null }, { orig: newOvr, work: newOvr, dirty: false });
+  }
+  if (newPrinter) {
+    if (!await doSave("printer.cfg", newPrinter)) return false;
+    p.orig = p.work = newPrinter; p.dirty = false;
+  }
+  renderFiles(); if (CUR) renderFile(CUR);
+  return true;
+}
+// options of a section: name -> lines (option line + indented continuation lines)
+function optionsOf(lines) {
+  const out = new Map(); let cur = null;
+  for (const l of lines) {
+    if (HDR_RE.test(l)) continue;
+    const m = /^([A-Za-z0-9_][A-Za-z0-9_.\-]*)\s*[:=]/.exec(l);
+    if (m && !/^\s/.test(l)) { cur = m[1].toLowerCase(); out.set(cur, [l]); continue; }
+    if (cur && (/^\s/.test(l) || isBlank(l))) out.get(cur).push(l);
+    else if (isCmt(l)) cur = null;
+  }
+  for (const v of out.values()) while (v.length > 1 && isBlank(v[v.length - 1])) v.pop();
+  return out;
+}
+// options SAVE_CONFIG stores in printer.cfg, by section
+function savedOptions() {
+  const p = FILES["printer.cfg"], res = new Map();
+  if (!p || p.work == null) return res;
+  let sec = null;
+  for (const l of parseCfg(p.work).save) {
+    const h = /^#\*#\s*\[([^\]]+)\]/.exec(l);
+    if (h) { sec = normKey(h[1]); res.set(sec, new Set()); continue; }
+    const o = /^#\*#\s*([A-Za-z0-9_]+)\s*[:=]/.exec(l);
+    if (o && sec) res.get(sec).add(o[1].toLowerCase());
+  }
+  return res;
+}
+async function saveToOverride(rel, r, result) {
+  const ovr = OVR();
+  if (rel === ovr) { await alertBox(ovr, "This is the override file itself: use Apply."); return; }
+  const lines = result.slice();
+  while (lines.length && isBlank(lines[lines.length - 1])) lines.pop();
+  const hi = lines.findIndex(l => HDR_RE.test(l));
+  if (hi < 0) { await alertBox("Missing header", "The SBC side must keep the [section] line."); return; }
+  const header = lines[hi], key = normKey(HDR_RE.exec(header)[1]);
+  if (!overrideState().exists || !overrideState().included) { if (!await setupOverride()) return; }
+  const isMacro = /^gcode_macro\b/.test(key);
+  const all = optionsOf(lines);
+  const cur = r.b ? optionsOf(core(r.b)) : new Map();
+  const same = (a, b) => b && norm(a, false) === norm(b, false);
+  const changed = [...all.keys()].filter(k => !same(all.get(k), cur.get(k)));
+  const calib = [...all.keys()].filter(k => (savedOptions().get(key) || new Set()).has(k));
+  let onlyChanged = !!r.b, dropCalib = true;
+  const build = () => {
+    const keys = [...all.keys()].filter(k => (!onlyChanged || changed.includes(k)) && !(dropCalib && calib.includes(k)));
+    return { keys, text: [header, ...keys.flatMap(k => all.get(k))] };
+  };
+  const preview = body => { const b = build(); body.querySelector("#ovrPrev").textContent = b.text.join("\n"); body.querySelector("#ovrN").textContent = b.keys.length; };
+  const html = `<p>Writes <b>[${esc(HDR_RE.exec(header)[1])}]</b> to <b>${esc(ovr)}</b> (replacing it there if present). <b>${esc(rel)}</b> is not changed, so OC updates don't conflict.</p>
+    ${r.b ? `<label><input type="checkbox" id="ovrOnly" checked> only the options that differ from ${esc(rel)} (recommended)</label><br>` : ""}
+    ${calib.length ? `<div class="wl">&#9888; SAVE_CONFIG stores <b>${esc(calib.join(", "))}</b> of this section in printer.cfg, and refuses to save an option that comes from an included file.<br>
+      <label><input type="checkbox" id="ovrCal" checked> leave them out (recommended)</label></div>` : ""}
+    ${isMacro ? `<p style="color:var(--dim)">A macro is written whole: its gcode is one option.</p>` : ""}
+    <p><span id="ovrN"></span> option(s):</p><pre id="ovrPrev"></pre>${warnHtml(scan(lines, RULES._soc), "Contains SoC-specific content")}`;
+  const ok = await modal("Save to " + ovr, html, [["Cancel", false], ["Save to " + ovr, true, "primary"]], body => {
+    const o = body.querySelector("#ovrOnly"), c = body.querySelector("#ovrCal");
+    if (o) o.onchange = () => { onlyChanged = o.checked; preview(body); };
+    if (c) c.onchange = () => { dropCalib = c.checked; preview(body); };
+    preview(body);
+  }, async () => {
+    if (!build().keys.length) { await alertBox(ovr, "No options to write: the section is already the same."); return false; }
+    return true;
+  });
+  if (!ok) return;
+  const out = build().text;
+  const f = FILES[ovr];
+  if (f.dirty) { await alertBox(ovr, ovr + " has unsaved changes: save or revert them first."); return; }
+  const P = parseCfg(f.work);
+  const i = P.secs.findIndex(x => x.key === key);
+  if (i >= 0) P.secs[i] = blockFrom(out, tail(P.secs[i]).length ? tail(P.secs[i]) : [""]);
+  else {
+    const last = P.secs[P.secs.length - 1];
+    if (last && !isBlank(last.lines[last.lines.length - 1])) last.lines.push("");
+    else if (!last && P.pre.length && !isBlank(P.pre[P.pre.length - 1])) P.pre.push("");
+    P.secs.push(blockFrom(out, [""]));
+  }
+  const text = serialize(P);
+  const res = await doSave(ovr, text);
+  if (!res) return;
+  f.orig = f.work = text; f.dirty = false;
+  OPEN = null; MERGE = null;
+  renderFiles(); renderFile(rel);
+  await alertBox("Saved", `[${esc(HDR_RE.exec(header)[1])}] saved in ${esc(ovr)}.${res.backup ? "<br>Backup: " + esc(res.backup) : ""}<br>Restart Klipper when you're done.`);
+}
+
+/* ---------------- new file ---------------- */
+let NEWNAME = "";
+async function newFile() {
+  const def = overrideState().exists ? "" : OVR();
+  const ok = await modal("New file on the SBC", `<label class="f">Name (in the config folder, .cfg)</label><input type="text" id="nfName" value="${esc(def)}" placeholder="my-printer.cfg">
+    <p style="color:var(--dim)">Klipper reads it only if a config includes it.${def ? ` For <b>${esc(OVR())}</b> use the yellow box instead: it adds the include too.` : ""}</p>`,
+    [["Cancel", false], ["Create", true, "primary"]], null, async body => {
+      const n = body.querySelector("#nfName").value.trim();
+      if (!/^[A-Za-z0-9._+\-\/]+\.cfg$/.test(n) || n.includes("..") || n.startsWith("/") || /(^|\/)\./.test(n)) { await alertBox("New file", "Use a plain name ending in .cfg (letters, digits, . _ - + /)."); return false; }
+      if (FILES[n] && FILES[n].work != null) { await alertBox("New file", n + " already exists on the SBC."); return false; }
+      if (ignored(n)) { await alertBox("New file", n + " matches the ignore list."); return false; }
+      NEWNAME = n; return true;
+    });
+  if (!ok) return;
+  const n = NEWNAME;
+  if (n === OVR()) { await setupOverride(); CUR = n; renderFiles(); renderFile(n); return; }
+  FILES[n] = Object.assign(FILES[n] || { soc: null }, { orig: null, work: "", dirty: true });
+  CUR = n; EDIT = n; MERGE = null;
+  renderFiles(); renderFile(n);
+}
+
 /* ---------------- file actions (write to the SBC) ---------------- */
 function unifiedHtml(a, b) {
   const items = diffLines(a, b);
@@ -782,16 +1005,17 @@ async function doSave(rel, text) {
 }
 async function saveFile(rel) {
   const f = FILES[rel];
-  const a = f.orig.replace(/\n$/, "").split("\n"), b = f.work.replace(/\n$/, "").split("\n");
+  const a = f.orig == null || f.orig === "" ? [] : f.orig.replace(/\n$/, "").split("\n"), b = f.work.replace(/\n$/, "").split("\n");
   const added = diffLines(a, b).flatMap(it => it.eq ? [] : it.sbc);
   const ws = scan(added, RULES._soc);
   if (!await confirmBox("Save " + rel + " to the SBC", `${warnHtml(ws, "New lines with SoC-specific content")}Changes (- now on SBC, + new):${unifiedHtml(a, b)}
-     <p>The current SBC file is backed up first. Klipper is <b>not</b> restarted.</p>`, "Save to SBC", ws.length ? "danger" : "primary")) return;
+     <p>The current SBC file is backed up first. Klipper is <b>not</b> restarted.</p>`, "Save to SBC", ws.length ? "danger" : "primary")) return false;
   const r = await doSave(rel, f.work);
-  if (!r) return;
+  if (!r) return false;
   f.orig = f.work; f.dirty = false;
   renderFiles(); renderFile(rel);
   await alertBox("Saved", `${esc(rel)} saved on the SBC.${r.backup ? "<br>Backup: " + esc(r.backup) : ""}<br>Restart Klipper when you're done.`);
+  return true;
 }
 async function addFile(rel) {
   const f = FILES[rel];
@@ -806,6 +1030,7 @@ async function addFile(rel) {
   renderFiles(); renderFile(rel);
 }
 async function deleteFile(rel) {
+  if (FILES[rel] && FILES[rel].orig == null) { delete FILES[rel]; CUR = null; EDIT = null; renderFiles(); $("#view").innerHTML = ""; return; }
   if (!await confirmBox("Delete " + rel, `Delete <b>${esc(rel)}</b> from the SBC? A backup is made first.`, "Delete", "danger")) return;
   busy("Deleting...");
   try {
@@ -842,6 +1067,7 @@ $("#bSettings").onclick = async () => {
     <label class="f">Config folder in the repository</label><input type="text" id="s_subdir" value="${esc(s.subdir)}">
     <label class="f">SBC Moonraker URL (empty: the tunnel's, from oc-plugin)</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
     <label class="f">Moonraker API key (only if required)</label><input type="password" id="s_key" value="${esc(s.apikey)}">
+    <label class="f">Override file on the SBC (your own settings, included last in printer.cfg)</label><input type="text" id="s_ovr" value="${esc(OVR())}">
     <label class="f">Files / folders to ignore, one per line (* = any name, ** = any folders; hidden .folders are always ignored)</label>
     <textarea id="s_ign" style="min-height:110px">${esc(ignoreList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_ignDef" type="button">Restore defaults</button></div>
@@ -852,7 +1078,7 @@ $("#bSettings").onclick = async () => {
       body.querySelector("#s_ignDef").onclick = () => { body.querySelector("#s_ign").value = defaultIgnore().join("\n"); };
     }, async () => {
     const v = { repo: $("#s_repo").value.trim(), ref: $("#s_ref").value.trim(), subdir: $("#s_subdir").value.trim().replace(/^\/+|\/+$/g, ""),
-                moonraker: $("#s_moon").value.trim(), apikey: $("#s_key").value };
+                moonraker: $("#s_moon").value.trim(), apikey: $("#s_key").value, override: $("#s_ovr").value.trim() };
     const ign = $("#s_ign").value.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
     if (ign.some(x => /\s|["'`\\]/.test(x))) { await alertBox("Settings", "Ignore list: no spaces or quotes in the patterns."); return false; }
     v.ignore = ign.join(",") === defaultIgnore().join(",") ? "" : ign.join(",");
@@ -897,7 +1123,7 @@ $("#bBackups").onclick = async () => {
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.1.4"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.2.0"; } catch (e) {}
   try { RULES = await api("/api/rules"); prepRules(); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);

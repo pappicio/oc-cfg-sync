@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.1.4"
+#define VERSION     "1.2.0"
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
@@ -46,7 +46,7 @@ static char g_data[512];
 static int g_port = 8791;
 
 static struct {
-    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160], ignore[1024];
+    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160], ignore[1024], override[256];
 } S;
 
 /* ---- small helpers ------------------------------------------------------------ */
@@ -341,6 +341,7 @@ static void load_settings(void)
     snprintf(S.moonraker, sizeof S.moonraker, "%s", env && *env ? env : "http://127.0.0.1:7125");
     S.apikey[0] = 0;
     S.ignore[0] = 0;
+    snprintf(S.override, sizeof S.override, "my-printer.cfg");
     settings_path(path, sizeof path);
     f = fopen(path, "r");
     if (!f)
@@ -366,6 +367,8 @@ static void load_settings(void)
             snprintf(S.apikey, sizeof S.apikey, "%s", v);
         else if (!strcmp(line, "ignore"))
             snprintf(S.ignore, sizeof S.ignore, "%s", v);
+        else if (!strcmp(line, "override") && *v && safe_rel(v) && ends_with(v, ".cfg"))
+            snprintf(S.override, sizeof S.override, "%s", v);
     }
     fclose(f);
 }
@@ -1052,11 +1055,11 @@ static void h_settings(int fd, req_t *r)
 {
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
-        static char v[6][1024];
+        static char v[7][1024];
         char path[600];
-        const char *keys[6] = { "repo", "ref", "subdir", "moonraker", "apikey", "ignore" };
+        const char *keys[7] = { "repo", "ref", "subdir", "moonraker", "apikey", "ignore", "override" };
         int i;
-        for (i = 0; i < 6; i++) {
+        for (i = 0; i < 7; i++) {
             query_get(r->body, keys[i], v[i], sizeof v[i]);
             if (!valid_setting(v[i])) {
                 respond_err(fd, 400, "invalid characters in settings");
@@ -1068,9 +1071,13 @@ static void h_settings(int fd, req_t *r)
             if (env && !strcmp(v[3], env))
                 v[3][0] = 0;
         }
+        if (v[6][0] && (!safe_rel(v[6]) || !ends_with(v[6], ".cfg"))) {
+            respond_err(fd, 400, "override file: a .cfg name like my-printer.cfg");
+            return;
+        }
         if (!strcmp(v[4], "********"))   /* unchanged */
             snprintf(v[4], sizeof v[4], "%s", S.apikey);
-        for (i = 0; i < 6; i++) {
+        for (i = 0; i < 7; i++) {
             b_str(&b, keys[i]);
             b_str(&b, "=");
             b_str(&b, v[i]);
@@ -1101,6 +1108,8 @@ static void h_settings(int fd, req_t *r)
     b_json_str(&b, S.apikey[0] ? "********" : "");
     b_str(&b, ",\"ignore\":");
     b_json_str(&b, S.ignore);
+    b_str(&b, ",\"override\":");
+    b_json_str(&b, S.override);
     b_fmt(&b, ",\"version\":\"%s\",\"curl\":", VERSION);
     b_json_str(&b, g_curl ? g_curl : "");
     b_str(&b, "}");
