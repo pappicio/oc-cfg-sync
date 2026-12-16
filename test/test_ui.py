@@ -144,31 +144,51 @@ async def close_info(pg):
     await pg.wait_for_selector(".modal-bg")
     await pg.click(".modal-bg .mf button")
 
-async def override_tests(pg):
-    sbc = os.path.join(W, "sbcroot")
-    printer_before = open(os.path.join(sbc, "printer.cfg")).read()
-    save_block = printer_before[printer_before.index("#*# <----"):]
+async def reload_check(pg):
     await pg.click("#bCheck")
     if await pg.query_selector(".modal-bg"):
-        await pg.click(".modal-bg .mf button:last-child")
-    await pg.wait_for_selector("#files .banner")
-    check("override banner when my-printer.cfg is missing", "my-printer.cfg" in await pg.inner_text("#files .banner"))
+        await pg.click(".modal-bg .mf button:last-child")   # discard unsaved changes
+    await pg.wait_for_selector("#files .f")
+    await pg.wait_for_timeout(500)
+
+async def override_tests(pg):
+    sbc = os.path.join(W, "sbcroot")
+    pcfg = os.path.join(sbc, "printer.cfg")
+    printer_before = open(pcfg).read()
+    save_block = printer_before[printer_before.index("#*# <----"):]
+    await reload_check(pg)
+    check("Add my-printer.cfg button when missing", "my-printer.cfg" in await pg.inner_text("#bOvr"))
     await pg.screenshot(path=os.path.join(W, "shot_banner.png"))
     await pg.click("#bOvr"); await ok_modal(pg)
-    await pg.wait_for_function("!document.querySelector('#files .banner')")
+    await pg.wait_for_function("!document.querySelector('#bOvr')")
     ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
-    pr = open(os.path.join(sbc, "printer.cfg")).read()
+    pr = open(pcfg).read()
     check("my-printer.cfg created", ovr.startswith("# my-printer.cfg"))
     check("include right below [include plugins/*.cfg]", "[include plugins/*.cfg]\n[include my-printer.cfg]\n\n#*# <----" in pr)
     check("SAVE_CONFIG block untouched", pr.endswith(save_block))
-    check("override file listed first", (await pg.get_attribute("#files .f", "data-rel")) == "my-printer.cfg")
+    check("override file listed first and open", (await pg.get_attribute("#files .f", "data-rel")) == "my-printer.cfg"
+          and (await pg.get_attribute("#files .f.sel", "data-rel")) == "my-printer.cfg")
+
+    # include removed by hand -> added back automatically at Check diff
+    open(pcfg, "w").write(pr.replace("[include my-printer.cfg]\n", ""))
+    await reload_check(pg)
+    await pg.wait_for_selector(".modal-bg .mb >> text=was not included")
+    await pg.click(".modal-bg .mf button")
+    check("auto include when missing", "[include plugins/*.cfg]\n[include my-printer.cfg]\n\n#*# <----" in open(pcfg).read())
+    # both includes missing -> both added, plugins first
+    open(pcfg, "w").write(pr.replace("[include plugins/*.cfg]\n[include my-printer.cfg]\n\n", ""))
+    await reload_check(pg)
+    await pg.wait_for_selector(".modal-bg .mb >> text=was not included")
+    check("auto include warns about plugins", "plugins/*.cfg] was missing" in await pg.inner_text(".modal-bg .mb"))
+    await pg.click(".modal-bg .mf button")
+    pr2 = open(pcfg).read()
+    check("auto include adds plugins + override", "[include plugins/*.cfg]\n[include my-printer.cfg]\n\n#*# <----" in pr2 and pr2.endswith(save_block))
 
     await pg.click('#files .f[data-rel="printer.cfg"]')
     st = await pg.locator("table.sec tr", has_text="include my-printer.cfg").inner_text()
     check("include rows are SBC-only by rules", "SBC-only (rules)" in st and
           "SBC-only (rules)" in await pg.locator("table.sec tr", has_text="include plugins/*.cfg").inner_text())
     # compare [extruder] in printer.cfg, change max_temp, add a calibration option, save to override
-    await pg.click('#files .f[data-rel="printer.cfg"]')
     row = pg.locator("table.sec tr").filter(has=pg.locator("td.name", has_text=re.compile(r"^\s*\[extruder\]")))
     await row.locator('button[data-a="cmp"]').click()
     await pg.wait_for_selector("#bcBody table")
@@ -188,7 +208,7 @@ async def override_tests(pg):
     await close_info(pg)
     ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
     check("override: section written", "[extruder]\nmax_temp: 340" in ovr and "pid_kp" not in ovr)
-    check("override: printer.cfg not changed", "max_temp: 350" in open(os.path.join(sbc, "printer.cfg")).read())
+    check("override: printer.cfg not changed", "max_temp: 350" in open(pcfg).read())
 
     # edit my-printer.cfg in the single-pane editor
     await pg.click('#files .f[data-rel="my-printer.cfg"]')
@@ -201,7 +221,6 @@ async def override_tests(pg):
         await pg.keyboard.press("Enter"); await pg.keyboard.type(t)
     await pg.keyboard.press("Escape")
     await pg.screenshot(path=os.path.join(W, "shot_editor.png"))
-    # drag-select two lines and delete them via right-click, then undo
     a = await pg.locator('#bcBody tr[data-i="0"] td.c.r').bounding_box()
     await pg.mouse.move(a["x"] + 40, a["y"] + 5); await pg.mouse.down()
     await pg.mouse.move(a["x"] + 40, a["y"] + 5 + a["height"] * 1.2, steps=8); await pg.mouse.up()
@@ -211,16 +230,19 @@ async def override_tests(pg):
     await pg.click("#bcSaveFile"); await ok_modal(pg); await close_info(pg)
     ovr = open(os.path.join(sbc, "my-printer.cfg")).read()
     check("editor: saved", "[gcode_macro TEST_X]\ngcode:\n    M117 hi" in ovr and ovr.startswith("# my-printer.cfg"))
+    check("no generic New file button", await pg.locator("#bNewFile").count() == 0)
 
-    # new file
-    await pg.click("#bNewFile"); await pg.wait_for_selector("#nfName")
-    await pg.fill("#nfName", "extra/test-new.cfg"); await pg.click(".modal-bg .mf button:last-child")
-    await pg.wait_for_selector("#bcBody table")
-    await pg.locator('#bcBody tr[data-i="0"] td.c.r').dblclick(); await pg.keyboard.type("[test_new]")
-    await pg.keyboard.press("Escape")
-    await pg.click("#bcSaveFile"); await ok_modal(pg); await close_info(pg)
-    check("new file saved", open(os.path.join(sbc, "extra/test-new.cfg")).read() == "[test_new]\n")
-    check("new file listed", await pg.locator('#files .f[data-rel="extra/test-new.cfg"]').count() == 1)
+    # delete a file included from two places (one relative path): includes go first
+    await pg.click('#files .f[data-rel="extra/test-del.cfg"]')
+    await pg.click("#bDelFile"); await pg.wait_for_selector(".modal-bg")
+    txt = await pg.inner_text(".modal-bg .mb")
+    check("delete lists both includes", "printer.macro.cfg: [include extra/test-del.cfg]" in txt and "KAMP_LiTE/KAMP_Settings.cfg: [include ../extra/test-del.cfg]" in txt)
+    await pg.click(".modal-bg .mf button:last-child")
+    await pg.wait_for_selector("#view >> text=deleted")
+    check("file deleted", not os.path.exists(os.path.join(sbc, "extra/test-del.cfg")))
+    mac = open(os.path.join(sbc, "printer.macro.cfg")).read(); kamp = open(os.path.join(sbc, "KAMP_LiTE/KAMP_Settings.cfg")).read()
+    check("includes removed", "test-del" not in mac and "test-del" not in kamp)
+    check("rest of the files intact", "[gcode_macro" in mac and len(kamp) > 100)
 
 asyncio.run(main())
 if fails:

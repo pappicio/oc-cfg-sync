@@ -32,6 +32,14 @@ m = "#*# <---------------------- SAVE_CONFIG"
 s = s.replace(m, "[include plugins/*.cfg]\n\n" + m, 1)
 open(p, "w").write(s)
 PY
+# a file included from two places (one relative, from a subfolder) for the delete test
+mkdir -p sbcroot/extra && printf '[gcode_macro DEL_ME]\ngcode:\n    M117 x\n' > sbcroot/extra/test-del.cfg
+python3 - sbcroot <<'PY'
+import sys, os
+d = sys.argv[1]
+p = os.path.join(d, "printer.macro.cfg"); open(p, "a").write("\n[include extra/test-del.cfg]\n")
+p = os.path.join(d, "KAMP_LiTE/KAMP_Settings.cfg"); open(p, "a").write("\n[include ../extra/test-del.cfg]\n")
+PY
 mkdir -p sbcroot/.opencreator-updater/base && echo "[b]" > sbcroot/.opencreator-updater/base/printer.cfg
 
 api="api/repos/FlashForge-C5-Modding-Group/opencreator-fs/git/trees"

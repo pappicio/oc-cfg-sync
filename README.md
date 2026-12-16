@@ -33,7 +33,7 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
   - [Editing a line](#editing-a-line)
   - [Toolbar](#toolbar)
 - [Your own settings: my-printer.cfg](#your-own-settings-my-printercfg)
-- [Editing SBC files and new files](#editing-sbc-files-and-new-files)
+- [Editing SBC files](#editing-sbc-files)
 - [Saving to the SBC](#saving-to-the-sbc)
 - [Warnings](#warnings)
 - [Backups and restore](#backups-and-restore)
@@ -95,7 +95,7 @@ http://opencreatorsoc.local:8791/      (with opencreator-mdns)
 
 The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
 
-The header shows the versions of the daemon and of the page (`v1.2.0 / ui 1.2.0`): if a number is older than expected, the daemon or the page was not updated.
+The header shows the versions of the daemon and of the page (`v1.2.0 / ui 1.2.1`): if a number is older than expected, the daemon or the page was not updated.
 
 ---
 
@@ -134,7 +134,7 @@ Every `.cfg` file found on either side (minus the [ignored files](#ignored-files
 |---|---|
 | File on **both** sides | Open it: section list. |
 | File **only on the SoC** | **Add to SBC...**: shows the whole file with the tunnel rules already applied and any [warnings](#warnings), then writes it. A file in `soc_only_files` is marked *SoC-only file (rules)* and the confirmation is red. |
-| File **only on the SBC** | **Delete from SBC...** (backup first), or just leave it. |
+| File **only on the SBC** | **Edit**, or **Delete from SBC...**: after a warning it first removes every `[include ...]` that names the file, in any SBC config (paths are resolved relative to the including file, e.g. `[include ../extra/x.cfg]` in a subfolder), then deletes the file, all with backups. Otherwise Klipper would stop with "include file does not exist". Wildcard includes (`[include KAMP_LiTE/*.cfg]`) are left alone: Klipper accepts a wildcard that matches nothing. |
 
 A dot after the name means the file has changes not yet saved to the SBC.
 
@@ -262,7 +262,7 @@ As the [OpenCreator guide](https://opencreatorcfw.github.io/cfw/configs-guide/ov
 
 oc-cfg-sync helps with both:
 
-- **Setup**: if `my-printer.cfg` is missing on the SBC, or `printer.cfg` does not include it, a yellow box at the top of the file list offers **Create it + include...** / **Add the include...**. It shows exactly what changes and, after confirmation (with backups), creates the file with a short header and adds `[include my-printer.cfg]` to `printer.cfg` just above the `SAVE_CONFIG` block, right below `[include plugins/*.cfg]` if oc-plugin put it there:
+- **Add**: if `my-printer.cfg` is missing on the SBC, a **+ Add my-printer.cfg** button sits at the top of the file list. It shows exactly what changes and, after confirmation (with backups), creates the file with a short header and adds the include to `printer.cfg` just above the `SAVE_CONFIG` block, right below `[include plugins/*.cfg]`:
 
   ```
   [include plugins/*.cfg]
@@ -271,6 +271,8 @@ oc-cfg-sync helps with both:
   #*# <---------------------- SAVE_CONFIG ---------------------->
   ```
 
+  If `[include plugins/*.cfg]` is missing it is added too (oc-plugin links its plugins there; with no plugin installed the wildcard simply matches nothing, which Klipper accepts).
+- **Automatic include**: if `my-printer.cfg` already exists but `printer.cfg` does not include it, **Check diff adds the include by itself** (and `[include plugins/*.cfg]` if missing), with a backup, and tells you what it added. Without the include Klipper would ignore the file.
 - **Save to my-printer.cfg...** in the compare view: prepare the section on the SBC side as you want it (copy lines from the SoC, edit), then press it instead of *Apply*. The section is written to `my-printer.cfg` (replacing the same section there, or added at the end) and **the shipped file is not changed**. The dialog shows exactly what is written:
   - **only the options that differ** from the current shipped version (recommended, as in the guide: only the options you list change). Untick to write the whole section;
   - a macro is always written whole (its `gcode` is a single option, and a macro defined again replaces the shipped one);
@@ -282,14 +284,13 @@ Remember that an override can only change options: it cannot remove a section or
 
 ---
 
-## Editing SBC files and new files
+## Editing SBC files
 
 Every SBC file can be edited directly:
 
 - **Edit** (files only on the SBC, like `my-printer.cfg`) or **Edit SBC file** (files on both sides) opens the file in a single-pane editor that works exactly like the SBC side of the compare view: click / drag / Ctrl / Shift to select lines, right-click to delete lines or insert an empty line, double-click to edit a line, Enter for a new line below, Backspace to join, paste of several lines, Esc to stop, Undo.
 - The `SAVE_CONFIG` block is not shown in the editor and is kept as it is.
 - **Save to SBC...** shows the changes, makes a backup and writes the file. **Close** asks before dropping unsaved editor changes.
-- **+ New file** (top of the file list) creates a new `.cfg` on the SBC (also in a subfolder, e.g. `extra/macros.cfg`): it opens in the editor and is written on **Save to SBC**. A new file is used by Klipper only if a config includes it; for `my-printer.cfg` use the yellow box, which adds the include too.
 
 ---
 
@@ -484,7 +485,7 @@ It needs `git`, `gcc`, `curl`, `python3`, Playwright (`pip install playwright`) 
 - builds the daemon natively into `test/work/` (`bin/` is left alone);
 - starts a fake GitHub API (file list) and a fake Moonraker (`test/fake_moonraker.py`) over a copy of `opencreator-tunnel/pi/config`, plus files that must be ignored;
 - `test_api.py`: fetch, file serving, path traversal refused, save with backup, delete, printer state, settings;
-- `test_ui.py` (headless Chrome): my-printer.cfg setup (file + include below `[include plugins/*.cfg]`, SAVE_CONFIG untouched), Save to my-printer.cfg (only changed options, calibration options left out, shipped file unchanged), single-pane editor, new file, ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
+- `test_ui.py` (headless Chrome): Add my-printer.cfg (file + include below `[include plugins/*.cfg]`, SAVE_CONFIG untouched), automatic include (also with `[include plugins/*.cfg]` missing), Save to my-printer.cfg (only changed options, calibration options left out, shipped file unchanged), single-pane editor, delete of a file included from two places (one relative path) with its includes removed, ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
 
 `test/work/` is git-ignored.
 

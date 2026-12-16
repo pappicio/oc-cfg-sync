@@ -378,6 +378,7 @@ async function loadAll(fetchFirst) {
   busy();
   renderFiles();
   if (CUR && FILES[CUR]) renderFile(CUR); else { CUR = null; $("#view").innerHTML = `<div class="empty">${Object.keys(FILES).length ? "Pick a file" : "No files"}</div>`; }
+  await autoInclude();
 }
 
 /* ---------------- render ---------------- */
@@ -385,17 +386,14 @@ function renderFiles() {
   const el = $("#files");
   const rels = Object.keys(FILES).filter(r => !ignored(r)).sort((a, b) => (b === OVR()) - (a === OVR()));
   if (!LISTS || (!rels.length && !LISTS.sbc.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
-  let h = `<div class="ftools"><button id="bNewFile">+ New file</button></div>`;
   const o = overrideState();
-  if (!o.exists) h += `<div class="banner">&#9888; <b>${esc(OVR())}</b> not found on the SBC: your own settings go there, so OC updates never conflict with them.<br><button id="bOvr">Create it + include...</button></div>`;
-  else if (!o.included) h += `<div class="banner">&#9888; <b>[include ${esc(OVR())}]</b> is missing in printer.cfg: Klipper does not read it.<br><button id="bOvr">Add the include...</button></div>`;
+  let h = o.exists ? "" : `<div class="ftools"><button class="primary" id="bOvr">+ Add ${esc(OVR())}</button></div>`;
   h += rels.map(rel => {
     const s = fileSummary(rel);
     return `<div class="f${rel === CUR ? " sel" : ""}${rel === OVR() ? " ovr" : ""}" data-rel="${esc(rel)}"><span class="dot ${s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span></span></div>`;
   }).join("");
   el.innerHTML = h;
   el.querySelectorAll(".f").forEach(d => d.onclick = () => { CUR = d.dataset.rel; OPEN = null; MERGE = null; EDIT = null; renderFiles(); renderFile(CUR); });
-  $("#bNewFile").onclick = newFile;
   if ($("#bOvr")) $("#bOvr").onclick = () => setupOverride();
 }
 function legend() {
@@ -831,23 +829,70 @@ function overrideState() {
   const included = !!(p && p.work != null && parseCfg(p.work).secs.some(x => baseKey(x.key) === inc));
   return { exists, included, hasPrinter: !!(p && p.work != null) };
 }
+const isGlob = p => /[*?[]/.test(p);
+function incPathOf(sec) { return sec.header.replace(/^include\s+/i, "").trim(); }
+function joinRel(dir, p) {
+  const out = [];
+  for (const part of (dir ? dir + "/" + p : p).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop(); else out.push(part);
+  }
+  return out.join("/");
+}
+function dirOf(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
+// every [include ...] on the SBC that names rel exactly (paths relative to the including file)
+function includesOf(rel) {
+  const exact = [], glob = [];
+  for (const [inc, f] of Object.entries(FILES)) {
+    if (f.work == null || inc === rel) continue;
+    for (const sec of parseCfg(f.work).secs) {
+      if (!/^include\s/.test(baseKey(sec.key))) continue;
+      const p = incPathOf(sec);
+      if (p.startsWith("/") || p.startsWith("~")) continue;
+      const full = joinRel(dirOf(inc), p);
+      if (isGlob(p)) { if (globRe(full).test(rel)) glob.push({ file: inc, sec }); }
+      else if (full === rel) exact.push({ file: inc, sec });
+    }
+  }
+  return { exact, glob };
+}
+// printer.cfg with [include plugins/*.cfg] + [include <override>] right above SAVE_CONFIG
 function withInclude(text) {
   const P = parseCfg(text);
-  const blk = blockFrom(["[include " + OVR() + "]"], [""]);
-  const pi = P.secs.findIndex(x => baseKey(x.key) === "include plugins/*.cfg");
-  if (pi >= 0) {
-    // right below [include plugins/*.cfg], no blank line between them (as in the OpenCreator guide)
-    const t = tail(P.secs[pi]);
-    P.secs[pi].lines = P.secs[pi].lines.slice(0, P.secs[pi].lines.length - t.length);
-    blk.lines = [blk.lines[0], ...(t.length ? t : [""])];
-    P.secs.splice(pi + 1, 0, blk);
+  const has = k => P.secs.findIndex(x => baseKey(x.key) === k);
+  const add = [];
+  if (has("include plugins/*.cfg") < 0) add.push("[include plugins/*.cfg]");
+  if (has("include " + OVR().toLowerCase()) < 0) add.push("[include " + OVR() + "]");
+  if (!add.length) return { text, added: [] };
+  let pos = has("include plugins/*.cfg");
+  let tl = [""];
+  if (pos >= 0) {
+    const t = tail(P.secs[pos]);
+    P.secs[pos].lines = P.secs[pos].lines.slice(0, P.secs[pos].lines.length - t.length);
+    if (t.length) tl = t;
   } else {
-    const last = P.secs[P.secs.length - 1];
+    pos = P.secs.length - 1;
+    const last = P.secs[pos];
     if (last && !isBlank(last.lines[last.lines.length - 1])) last.lines.push("");
     else if (!last && P.pre.length && !isBlank(P.pre[P.pre.length - 1])) P.pre.push("");
-    P.secs.push(blk);
   }
-  return serialize(P);
+  const blocks = add.map((h, i) => blockFrom([h], i === add.length - 1 ? tl : []));
+  P.secs.splice(pos + 1, 0, ...blocks);
+  return { text: serialize(P), added: add };
+}
+// my-printer.cfg exists but printer.cfg doesn't include it: add the includes by itself, then tell
+async function autoInclude() {
+  const o = overrideState(), p = FILES["printer.cfg"];
+  if (!o.exists || o.included || !o.hasPrinter || p.dirty) return;
+  const w = withInclude(p.work);
+  if (!w.added.length) return;
+  const r = await doSave("printer.cfg", w.text);
+  if (!r) return;
+  p.orig = p.work = w.text; p.dirty = false;
+  renderFiles(); if (CUR) renderFile(CUR);
+  await alertBox("printer.cfg updated", `${esc(OVR())} was not included: added to printer.cfg, above SAVE_CONFIG:<pre>${esc(w.added.join("\n"))}</pre>
+    ${w.added.length > 1 ? "<p>[include plugins/*.cfg] was missing too (oc-plugin links its plugins there; with none installed Klipper simply finds no file).</p>" : ""}
+    Backup: ${esc(r.backup || "-")}<br>Restart Klipper to use it.`);
 }
 async function setupOverride() {
   const o = overrideState(), ovr = OVR();
@@ -855,10 +900,11 @@ async function setupOverride() {
   const p = FILES["printer.cfg"];
   if (p.dirty) { await alertBox(ovr, "printer.cfg has unsaved changes: save or revert them first."); return false; }
   const newOvr = `# ${ovr}: your own settings. Included last in printer.cfg, so they win over the\n# OpenCreator files and updates never conflict with them. Only list what you change.\n# Don't put calibration values here (PID, z_offset, input shaper, bed mesh): SAVE_CONFIG stores them.\n`;
-  const newPrinter = o.included ? null : withInclude(p.work);
+  const wi = o.included ? null : withInclude(p.work);
+  const newPrinter = wi && wi.added.length ? wi.text : null;
   let html = "";
   if (!o.exists) html += `<p>Create <b>${esc(ovr)}</b> on the SBC:</p><pre>${esc(newOvr)}</pre>`;
-  if (newPrinter) html += `<p>Add the include to <b>printer.cfg</b>, just above the SAVE_CONFIG block (below <code>[include plugins/*.cfg]</code> if present):</p>` +
+  if (newPrinter) html += `<p>Add to <b>printer.cfg</b>, just above the SAVE_CONFIG block: <code>${esc(wi.added.join(" + "))}</code>${wi.added.length > 1 ? " (<code>[include plugins/*.cfg]</code> is missing too: oc-plugin links its plugins there)" : ""}.</p>` +
     unifiedHtml(p.work.replace(/\n$/, "").split("\n"), newPrinter.replace(/\n$/, "").split("\n"));
   if (!html) return true;
   if (!await confirmBox("Set up " + ovr, html + "<p>Backups are made first. Restart Klipper afterwards.</p>", "Do it")) return false;
@@ -870,7 +916,8 @@ async function setupOverride() {
     if (!await doSave("printer.cfg", newPrinter)) return false;
     p.orig = p.work = newPrinter; p.dirty = false;
   }
-  renderFiles(); if (CUR) renderFile(CUR);
+  CUR = ovr; EDIT = null; OPEN = null; MERGE = null;
+  renderFiles(); renderFile(ovr);
   return true;
 }
 // options of a section: name -> lines (option line + indented continuation lines)
@@ -957,27 +1004,6 @@ async function saveToOverride(rel, r, result) {
   await alertBox("Saved", `[${esc(HDR_RE.exec(header)[1])}] saved in ${esc(ovr)}.${res.backup ? "<br>Backup: " + esc(res.backup) : ""}<br>Restart Klipper when you're done.`);
 }
 
-/* ---------------- new file ---------------- */
-let NEWNAME = "";
-async function newFile() {
-  const def = overrideState().exists ? "" : OVR();
-  const ok = await modal("New file on the SBC", `<label class="f">Name (in the config folder, .cfg)</label><input type="text" id="nfName" value="${esc(def)}" placeholder="my-printer.cfg">
-    <p style="color:var(--dim)">Klipper reads it only if a config includes it.${def ? ` For <b>${esc(OVR())}</b> use the yellow box instead: it adds the include too.` : ""}</p>`,
-    [["Cancel", false], ["Create", true, "primary"]], null, async body => {
-      const n = body.querySelector("#nfName").value.trim();
-      if (!/^[A-Za-z0-9._+\-\/]+\.cfg$/.test(n) || n.includes("..") || n.startsWith("/") || /(^|\/)\./.test(n)) { await alertBox("New file", "Use a plain name ending in .cfg (letters, digits, . _ - + /)."); return false; }
-      if (FILES[n] && FILES[n].work != null) { await alertBox("New file", n + " already exists on the SBC."); return false; }
-      if (ignored(n)) { await alertBox("New file", n + " matches the ignore list."); return false; }
-      NEWNAME = n; return true;
-    });
-  if (!ok) return;
-  const n = NEWNAME;
-  if (n === OVR()) { await setupOverride(); CUR = n; renderFiles(); renderFile(n); return; }
-  FILES[n] = Object.assign(FILES[n] || { soc: null }, { orig: null, work: "", dirty: true });
-  CUR = n; EDIT = n; MERGE = null;
-  renderFiles(); renderFile(n);
-}
-
 /* ---------------- file actions (write to the SBC) ---------------- */
 function unifiedHtml(a, b) {
   const items = diffLines(a, b);
@@ -1031,15 +1057,36 @@ async function addFile(rel) {
 }
 async function deleteFile(rel) {
   if (FILES[rel] && FILES[rel].orig == null) { delete FILES[rel]; CUR = null; EDIT = null; renderFiles(); $("#view").innerHTML = ""; return; }
-  if (!await confirmBox("Delete " + rel, `Delete <b>${esc(rel)}</b> from the SBC? A backup is made first.`, "Delete", "danger")) return;
+  const { exact, glob } = includesOf(rel);
+  const dirty = [...new Set(exact.map(x => x.file))].filter(f => FILES[f].dirty);
+  if (dirty.length) { await alertBox("Delete " + rel, `These files include ${esc(rel)} and have unsaved changes: save or revert them first.<pre>${esc(dirty.join("\n"))}</pre>`); return; }
+  let html = `<p>Delete <b>${esc(rel)}</b> from the SBC? A backup is made first.</p>`;
+  if (exact.length) html += `<div class="wl">&#9888; Klipper would stop with an error on these includes, so they are removed too (backup first):` +
+    exact.map(x => `<div>${esc(x.file)}: [${esc(x.sec.header)}]</div>`).join("") + `</div>`;
+  if (glob.length) html += `<p style="color:var(--dim)">Also matched by ${glob.map(x => esc(x.file) + ": [" + esc(x.sec.header) + "]").join(", ")}: a wildcard include with no file left is fine for Klipper, kept.</p>`;
+  if (rel === OVR()) html += `<p style="color:var(--dim)">This is your override file: your own settings in it are lost (except in the backup).</p>`;
+  if (!await confirmBox("Delete " + rel, html, "Delete", "danger")) return;
+  // includes first: if this fails, nothing is deleted
+  const byFile = {};
+  exact.forEach(x => (byFile[x.file] = byFile[x.file] || []).push(x.sec.key));
+  const done = [];
+  for (const [inc, keys] of Object.entries(byFile)) {
+    const P = parseCfg(FILES[inc].work);
+    P.secs = P.secs.filter(x => !keys.includes(x.key));
+    const text = serialize(P);
+    const r = await doSave(inc, text);
+    if (!r) return;
+    FILES[inc].orig = FILES[inc].work = text; FILES[inc].dirty = false;
+    done.push(inc + (r.backup ? " (backup " + r.backup + ")" : ""));
+  }
   busy("Deleting...");
   try {
     const r = await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
     if (r.backup) LISTS.backups.push(r.backup);
     LISTS.sbc = LISTS.sbc.filter(x => x !== rel);
-    delete FILES[rel];
-    busy(); CUR = null; renderFiles();
-    $("#view").innerHTML = `<div class="empty">${esc(rel)} deleted. Backup: ${esc(r.backup || "-")}</div>`;
+    if (FILES[rel].soc != null) { FILES[rel].orig = FILES[rel].work = null; FILES[rel].dirty = false; } else delete FILES[rel];
+    busy(); CUR = null; EDIT = null; renderFiles();
+    $("#view").innerHTML = `<div class="empty">${esc(rel)} deleted. Backup: ${esc(r.backup || "-")}${done.length ? "<br>Include removed from: " + esc(done.join(", ")) : ""}<br>Restart Klipper when you're done.</div>`;
   } catch (e) { busy(); alertBox("Delete failed", esc(e.message)); }
 }
 
@@ -1123,7 +1170,7 @@ $("#bBackups").onclick = async () => {
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.2.0"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.2.1"; } catch (e) {}
   try { RULES = await api("/api/rules"); prepRules(); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);

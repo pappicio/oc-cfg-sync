@@ -1,7 +1,7 @@
 {
   "id": "oc-cfg-sync",
   "name": "OpenCreator Config Sync",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Web compare (port 8791) of the SBC's Klipper config with the SoC config from opencreator-fs, by sections and macros; writes to the SBC through Moonraker only after confirmation, with backups.",
   "author": "pappicio",
   "open_link": "http://opencreatorsoc.local:8791",
