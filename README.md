@@ -37,7 +37,7 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
 - [Saving to the SBC](#saving-to-the-sbc)
 - [Warnings](#warnings)
 - [Backups and restore](#backups-and-restore)
-- [Restart Klipper](#restart-klipper)
+- [Config check and safe restart](#config-check-and-safe-restart)
 - [Settings](#settings)
 - [Rules (rules.json)](#rules-rulesjson)
 - [Ignored files](#ignored-files)
@@ -95,7 +95,7 @@ http://opencreatorsoc.local:8791/      (with opencreator-mdns)
 
 The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
 
-The header shows the versions of the daemon and of the page (`v1.2.0 / ui 1.2.1`): if a number is older than expected, the daemon or the page was not updated.
+The header shows the versions of the daemon and of the page (`v1.3.0 / ui 1.3.0`): if a number is older than expected, the daemon or the page was not updated.
 
 ---
 
@@ -123,7 +123,8 @@ Nothing is written to the SBC before step 6.
 | **comments don't count as differences** | When ticked, a section that differs only in comments (lines starting with `#` or `;`, and inline comments) is shown as *differs only in comments* instead of *different*. |
 | Source / target | `SoC: owner/repo@branch/folder → SBC: Moonraker URL` |
 | **Backups** | Lists the backups made on the SBC, with View and Restore. |
-| **Restart Klipper** | Restarts Klipper on the SBC (refused while printing). |
+| **Check config** | Checks the SBC configuration as Klipper reads it, see [Config check](#config-check-and-safe-restart). |
+| **Restart Klipper** | Config check first, then restart, then follows Klipper's state; on error shows where and why, and can restore this session's changes. |
 | **Settings** | Text size, ignore list, repository, Moonraker URL, API key. |
 
 ### File list
@@ -342,9 +343,47 @@ Backups are never deleted by the plugin; remove old ones from Mainsail/Fluidd wh
 
 ---
 
-## Restart Klipper
+## Config check and safe restart
 
-Asks the SBC's Moonraker for the printer state and, after confirmation, sends `POST /printer/restart`. It is **refused while printing or paused**, and the dialog also lists files with unsaved changes.
+oc-cfg-sync checks the SBC configuration **the way Klipper reads it**: it starts from `printer.cfg`, follows every `[include ...]` (relative paths and wildcards, also into ignored files such as the oc-plugin links in `plugins/`), merges sections with the same name, and reports what would stop Klipper or looks wrong. It checks the files **saved on the SBC** (unsaved changes in the page are listed apart).
+
+It runs after every **Check diff**, with **Check config** in the header, and before every **Restart Klipper**.
+
+**Errors** (Klipper would stop at startup):
+
+| Check | Example |
+|---|---|
+| Include of a file that does not exist | `[include missing/nope.cfg]` |
+| Include loop | A includes B, B includes A |
+| Malformed or empty section header | `[bad header`, `[]` |
+| Option outside any section | an option above the first `[section]` |
+| Line that is not an option | `this is not an option` (not commented) |
+| Indented line without an option above | a gcode line under a section with no `gcode:` |
+| Option or macro name with spaces | `[gcode_macro MY MACRO]` |
+| Macro / `delayed_gcode` without `gcode`, `gcode_shell_command` without `command` | checked on the merged config, so a `gcode:` in another file counts |
+| Template errors in `gcode` and `*_gcode` options | `{% if %}` never closed, `{% endfor %}` without `{% for %}`, unbalanced `{ }` |
+| Macro variable that is not a Python literal | `variable_mode: fast` (must be `'fast'`) |
+| `rename_existing` clashes | two macros renaming to the same command, or to the name of an existing macro |
+| Text inside the SAVE_CONFIG block without `#*#` | |
+
+**Warnings**: an option set twice in the same section (the last wins), an option that `SAVE_CONFIG` also stores (SAVE_CONFIG would refuse to save it), a SAVE_CONFIG block outside `printer.cfg`.
+
+**Notes**: a section defined in several files (which file wins), files not included anywhere (Klipper ignores them), includes that cannot be checked (absolute paths, outside the config folder), non-ASCII characters in config lines.
+
+Where problems are shown:
+
+- **File list**: a red **Config check** entry at the top with the totals; files with errors turn red with `✖ n error(s)` / `⚠ n warning(s)`.
+- **Config check view** (click the entry or **Check config**): every item grouped by file, with line, section, message, a suggestion and **Go**, which opens the file in the editor with the line selected (files outside the list, like plugin links, are shown around the line).
+- **Inside a file**: the same items in a panel at the top.
+
+### Restart Klipper
+
+1. Refused while the printer is printing or paused.
+2. The config check runs; the dialog lists errors and warnings (with **Go**) and files with unsaved changes. With errors the button becomes **Restart anyway** (red); **Show problems** opens the full list.
+3. After the restart the page follows Klipper's state through Moonraker (up to 2 minutes):
+   - **ready**: confirmed;
+   - **error / shutdown**: the dialog shows Klipper's own message, **where** it is (file, line, section, found from the message and the config check) and a **suggestion** (missing option, unknown section or option, missing include, template error, unknown MCU in a pin, pin used twice, command registered twice, `rename_existing` target missing, MCU not reachable, parsing error...).
+4. **Restore and restart** (offered when files were changed since the last good restart): puts back the version of every file from before this session (from the backups; files created in the session are removed, deleted files come back), re-reads everything and restarts Klipper again.
 
 ---
 
@@ -444,6 +483,7 @@ Used by the page; handy for scripts.
 | POST | `/api/save?path=REL` | Body = new content. Backup, then upload. Returns `backup`. |
 | POST | `/api/delete?path=REL` | Backup, then delete on the SBC. |
 | GET | `/api/state` | Printer state from the SBC (`print_stats`). |
+| GET | `/api/mr?what=server_info\|printer_info` | Moonraker `/server/info` (`klippy_state`) or `/printer/info` (`state_message`), for the restart check. |
 | POST | `/api/restart[?force=1]` | Klipper restart (409 while printing without `force`). |
 | GET | `/api/rules` | Effective `rules.json`. |
 | GET/POST | `/api/settings` | Read / save settings (form-encoded). |
@@ -485,7 +525,7 @@ It needs `git`, `gcc`, `curl`, `python3`, Playwright (`pip install playwright`) 
 - builds the daemon natively into `test/work/` (`bin/` is left alone);
 - starts a fake GitHub API (file list) and a fake Moonraker (`test/fake_moonraker.py`) over a copy of `opencreator-tunnel/pi/config`, plus files that must be ignored;
 - `test_api.py`: fetch, file serving, path traversal refused, save with backup, delete, printer state, settings;
-- `test_ui.py` (headless Chrome): Add my-printer.cfg (file + include below `[include plugins/*.cfg]`, SAVE_CONFIG untouched), automatic include (also with `[include plugins/*.cfg]` missing), Save to my-printer.cfg (only changed options, calibration options left out, shipped file unchanged), single-pane editor, delete of a file included from two places (one relative path) with its includes removed, ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
+- `test_ui.py` (headless Chrome): Add my-printer.cfg (file + include below `[include plugins/*.cfg]`, SAVE_CONFIG untouched), automatic include (also with `[include plugins/*.cfg]` missing), Save to my-printer.cfg (only changed options, calibration options left out, shipped file unchanged), single-pane editor, delete of a file included from two places (one relative path) with its includes removed, config check on a file full of errors (each error found on the right line, no false errors on the real config), Go, restart with a simulated Klipper error located with its suggestion, Restore and restart, ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
 
 `test/work/` is git-ignored.
 

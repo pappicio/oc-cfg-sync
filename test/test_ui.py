@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """UI tests in headless Chrome (run by run_tests.sh)."""
-import asyncio, os, re, sys
+import asyncio, json, os, re, sys
 from playwright.async_api import async_playwright
 BASE, W = sys.argv[1], sys.argv[2]
 CHROME = next((p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser") if os.path.exists(p)), None)
@@ -131,6 +131,7 @@ async def main():
         check("text size remembered", await fs() == "18px")
         await pg.screenshot(path=os.path.join(W, "text_size.png"))
         await override_tests(pg)
+        await check_tests(pg)
         check("no JS errors", not errs)
         if errs:
             print("   ", errs)
@@ -166,7 +167,7 @@ async def override_tests(pg):
     check("my-printer.cfg created", ovr.startswith("# my-printer.cfg"))
     check("include right below [include plugins/*.cfg]", "[include plugins/*.cfg]\n[include my-printer.cfg]\n\n#*# <----" in pr)
     check("SAVE_CONFIG block untouched", pr.endswith(save_block))
-    check("override file listed first and open", (await pg.get_attribute("#files .f", "data-rel")) == "my-printer.cfg"
+    check("override file listed first and open", (await pg.get_attribute("#files .f:not(.prob)", "data-rel")) == "my-printer.cfg"
           and (await pg.get_attribute("#files .f.sel", "data-rel")) == "my-printer.cfg")
 
     # include removed by hand -> added back automatically at Check diff
@@ -243,6 +244,110 @@ async def override_tests(pg):
     mac = open(os.path.join(sbc, "printer.macro.cfg")).read(); kamp = open(os.path.join(sbc, "KAMP_LiTE/KAMP_Settings.cfg")).read()
     check("includes removed", "test-del" not in mac and "test-del" not in kamp)
     check("rest of the files intact", "[gcode_macro" in mac and len(kamp) > 100)
+
+BROKEN = """[gcode_macro NO_GCODE]
+description: macro without gcode
+
+stray_option: 1
+[gcode_macro BAD_JINJA]
+gcode:
+    {% if params.X %}
+      M117 x
+    M117 y
+
+[gcode_macro BAD_VAR]
+variable_mode: fast
+gcode:
+    M117 {printer["gcode_macro BAD_VAR"].mode}
+
+[bad header
+[gcode_macro REN_A]
+rename_existing: G28_ORIG
+gcode:
+    G28_ORIG
+
+[gcode_macro REN_B]
+rename_existing: G28_ORIG
+gcode:
+    G28_ORIG
+
+[extruder]
+pid_kp: 22.2
+this is not an option
+[include missing/nope.cfg]
+[include loop-b.cfg]
+[gcode_arcs]
+    resolution: 1.0
+"""
+
+def mr_state(state, msg):
+    import urllib.request
+    req = urllib.request.Request("http://127.0.0.1:17125/test/klippy", data=json.dumps({"state": state, "msg": msg}).encode(), method="POST")
+    urllib.request.urlopen(req).read()
+
+async def check_tests(pg):
+    sbc = os.path.join(W, "sbcroot")
+    # a broken file, included from my-printer.cfg, plus an include loop
+    open(os.path.join(sbc, "extra/broken.cfg"), "w").write(BROKEN)
+    open(os.path.join(sbc, "extra/loop-b.cfg"), "w").write("[include broken.cfg]\n")
+    with open(os.path.join(sbc, "my-printer.cfg"), "a") as f:
+        f.write("\n[include extra/broken.cfg]\n")
+    await reload_check(pg)
+    while await pg.query_selector(".modal-bg"):
+        await pg.click(".modal-bg .mf button")
+    try:
+        await pg.wait_for_selector('#files .f.bad[data-rel="extra/broken.cfg"]', timeout=30000)
+    except Exception:
+        pass
+    check("problems entry in the file list", await pg.locator("#files .f.prob").count() == 1)
+    check("broken file shown in red", await pg.locator('#files .f.bad[data-rel="extra/broken.cfg"]').count() == 1)
+    await pg.click("#bCheckCfg")
+    await pg.wait_for_selector("h3.ifile")
+    issues = await pg.evaluate("VALID.issues.map(x => [x.sev, x.file, x.line, x.msg])")
+    def has(sev, file, line, text):
+        return any(i[0] == sev and i[1] == file and (line is None or i[2] == line) and text in i[3] for i in issues)
+    B = "extra/broken.cfg"
+    check("check: macro without gcode", has("error", B, 1, "has no gcode"))
+    check("check: indented line without option", has("error", B, 33, "Indented line without an option"))
+    check("check: unclosed {% if %}", has("error", B, None, "never closed"))
+    check("check: bad macro variable", has("error", B, 12, "'variable_mode' is not a valid value"))
+    check("check: malformed header", has("error", B, 16, "Malformed section header"))
+    check("check: rename_existing twice", has("error", B, None, "rename_existing 'G28_ORIG' used twice"))
+    check("check: not an option line", has("error", B, 29, "Not an option line"))
+    check("check: missing include", has("error", B, 30, "Include file 'missing/nope.cfg' does not exist"))
+    check("check: include loop", has("error", "extra/loop-b.cfg", 1, "Include loop"))
+    check("check: SAVE_CONFIG conflict", has("warn", B, 28, "'pid_kp' is also stored by SAVE_CONFIG"))
+    check("check: no false errors elsewhere", not [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg")])
+    if [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg")]:
+        print("    ", [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg")])
+    await pg.screenshot(path=os.path.join(W, "shot_problems.png"))
+    # Go: opens the file in the editor on that line
+    await pg.locator("div.iss", has_text="Malformed section header").locator("button").click()
+    await pg.wait_for_selector("#bcBody table")
+    check("Go opens the line", await pg.eval_on_selector_all("#bcBody td.c.r.sel", "e => e.map(x => x.innerText)") == ["[bad header"])
+
+    # restart: pre-check lists the errors; Klipper (fake) fails; restore puts back the session's files
+    mr_state("error", "Option 'gcode' in section 'gcode_macro NO_GCODE' must be specified")
+    await pg.click("#bRestart")
+    await pg.wait_for_selector(".modal-bg >> text=error(s) found")
+    check("restart: pre-check warns", "Restart anyway" in await pg.inner_text(".modal-bg .mf"))
+    await pg.click(".modal-bg .mf button.danger")
+    await pg.wait_for_selector(".modal-bg >> text=Klipper did not start", timeout=60000)
+    txt = await pg.inner_text(".modal-bg .mb")
+    await pg.screenshot(path=os.path.join(W, "shot_klipper_error.png"))
+    check("restart: error located", "extra/broken.cfg:1" in txt and "Add 'gcode:'" in txt)
+    check("restart: restore offered", "Restore and restart" in await pg.inner_text(".modal-bg .mf"))
+    my_before_session = None
+    mr_state("ready", "Printer is ready")
+    await pg.click(".modal-bg .mf button.danger")            # Restore and restart
+    await pg.wait_for_selector(".modal-bg .mb >> text=Restored", timeout=60000)
+    await pg.click(".modal-bg .mf button")
+    await pg.wait_for_selector(".modal-bg .mb >> text=ready", timeout=60000)
+    await pg.click(".modal-bg .mf button")
+    check("restore: my-printer.cfg created in this session is removed", not os.path.exists(os.path.join(sbc, "my-printer.cfg")))
+    pr = open(os.path.join(sbc, "printer.cfg")).read()
+    check("restore: printer.cfg back to before the session", "[include my-printer.cfg]" not in pr and "[include plugins/*.cfg]" in pr)
+    check("restore: deleted file back", os.path.exists(os.path.join(sbc, "extra/test-del.cfg")))
 
 asyncio.run(main())
 if fails:

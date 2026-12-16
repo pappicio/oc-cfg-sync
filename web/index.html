@@ -8,16 +8,16 @@
 :root{--fd:2px;--bg:#15171c;--panel:#1d2027;--panel2:#252932;--line:#333845;--fg:#d9dde5;--dim:#8a91a0;
 --green:#3fb950;--blue:#58a6ff;--yellow:#d29922;--red:#f85149;--grey:#8b949e;--purple:#bc8cff;--accent:#e8743b}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:calc(14px + var(--fd))/1.4 system-ui,Segoe UI,Roboto,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:calc(14px + var(--fd))/1.4 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;z-index:5}
 header h1{font-size:calc(17px + var(--fd));margin:0 12px 0 0;color:var(--accent)}
-header .info{color:var(--dim);font-size:calc(12px + var(--fd));flex:1;min-width:200px}
+header .info{color:var(--dim);font-size:calc(11px + var(--fd));flex:1 1 160px;min-width:120px;word-break:break-all}
 button{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:calc(13px + var(--fd))}
 button:hover{border-color:var(--accent)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 button.danger{border-color:var(--red);color:var(--red)}
 button:disabled{opacity:.4;cursor:default}
-main{display:flex;height:calc(100vh - 54px)}
+main{display:flex;flex:1;min-height:0}
 #files{width:300px;min-width:240px;overflow:auto;border-right:1px solid var(--line);background:var(--panel)}
 #files .f{padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:6px;align-items:center}
 #files .f:hover{background:var(--panel2)} #files .f.sel{background:#2d3340;border-left:3px solid var(--accent)}
@@ -70,6 +70,16 @@ table{border-collapse:collapse;width:100%}
 .banner button{margin-top:6px}
 #files .f.ovr .n{color:var(--accent)}
 .ftools{padding:8px;border-bottom:1px solid var(--line);display:flex;gap:6px}
+.iss{padding:6px 8px;border-bottom:1px solid var(--line);font-size:calc(13px + var(--fd));display:flex;gap:10px;align-items:flex-start}
+.iss .it{flex:1;min-width:0}
+.iss.error{border-left:3px solid var(--red)} .iss.warn{border-left:3px solid var(--yellow)} .iss.info{border-left:3px solid var(--blue)}
+.iss button{flex:none;padding:2px 10px;font-size:calc(12px + var(--fd))}
+.iss .isec{font-family:ui-monospace,Consolas,monospace;color:var(--accent)}
+.iss .hint2{color:var(--dim);margin-top:2px}
+h3.ifile{font-family:ui-monospace,Consolas,monospace;font-size:calc(14px + var(--fd));margin:16px 0 4px}
+.probs{border:1px solid var(--line);border-radius:8px;margin:6px 0 10px;padding:8px;background:var(--panel)}
+#files .f.bad .n{color:var(--red)}
+#files .f.prob{background:#2a1a1c}
 #ctx{position:fixed;z-index:40;background:var(--panel2);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.5);padding:4px 0;min-width:200px}
 #ctx div{padding:6px 14px;cursor:pointer;font-size:calc(13px + var(--fd))} #ctx div:hover{background:var(--accent);color:#fff}
 #ctx div.dis{opacity:.4;pointer-events:none}
@@ -97,6 +107,7 @@ input[type=text],input[type=password]{width:100%;background:#101216;color:var(--
   <button class="primary" id="bCheck">Check diff</button>
   <label style="font-size:calc(12px + var(--fd));color:var(--dim)"><input type="checkbox" id="optCmt" checked> comments don't count as differences</label>
   <div class="info" id="info">SoC (GitHub) &rarr; SBC (Moonraker)</div>
+  <button id="bCheckCfg">Check config</button>
   <button id="bBackups">Backups</button>
   <button id="bRestart">Restart Klipper</button>
   <button id="bSettings">Settings</button>
@@ -356,9 +367,10 @@ function fileSummary(rel) {
 }
 
 /* ---------------- load ---------------- */
-async function loadAll(fetchFirst) {
+async function loadAll(fetchFirst, noAsk) {
   const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
-  if (fetchFirst && dirty.length && !await confirmBox("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`, "Discard and check", "danger")) return;
+  TEXTCACHE = {}; VALID = null;
+  if (fetchFirst && !noAsk && dirty.length && !await confirmBox("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`, "Discard and check", "danger")) return;
   try {
     if (fetchFirst) { busy("Downloading SoC config from GitHub and SBC config from Moonraker..."); LISTS = await api("/api/fetch", { method: "POST" }); }
     else LISTS = await api("/api/list");
@@ -379,6 +391,7 @@ async function loadAll(fetchFirst) {
   renderFiles();
   if (CUR && FILES[CUR]) renderFile(CUR); else { CUR = null; $("#view").innerHTML = `<div class="empty">${Object.keys(FILES).length ? "Pick a file" : "No files"}</div>`; }
   await autoInclude();
+  try { await runCheck(); if (CUR && FILES[CUR]) renderFile(CUR); } catch (e) {}
 }
 
 /* ---------------- render ---------------- */
@@ -388,21 +401,31 @@ function renderFiles() {
   if (!LISTS || (!rels.length && !LISTS.sbc.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
   const o = overrideState();
   let h = o.exists ? "" : `<div class="ftools"><button class="primary" id="bOvr">+ Add ${esc(OVR())}</button></div>`;
+  if (VALID && (VALID.errors || VALID.warns))
+    h += `<div class="f prob${CUR === "__problems__" ? " sel" : ""}" data-rel="__problems__"><span class="dot ${VALID.errors ? "s-diff" : "s-add"}"></span><span class="n"><b>Config check</b><br><span class="c">${VALID.errors} error(s), ${VALID.warns} warning(s)</span></span></div>`;
   h += rels.map(rel => {
     const s = fileSummary(rel);
-    return `<div class="f${rel === CUR ? " sel" : ""}${rel === OVR() ? " ovr" : ""}" data-rel="${esc(rel)}"><span class="dot ${s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span></span></div>`;
+    const pi = VALID && VALID.byFile[rel] ? VALID.byFile[rel].filter(x => x.sev !== "info") : [];
+    const pe = pi.filter(x => x.sev === "error").length;
+    const badge = pi.length ? `<br><span class="c" style="color:${pe ? "var(--red)" : "var(--yellow)"}">${pe ? "&#10006; " + pe + " error(s)" : ""}${pe && pi.length > pe ? ", " : ""}${pi.length > pe ? "&#9888; " + (pi.length - pe) + " warning(s)" : ""}</span>` : "";
+    return `<div class="f${rel === CUR ? " sel" : ""}${rel === OVR() ? " ovr" : ""}${pe ? " bad" : ""}" data-rel="${esc(rel)}"><span class="dot ${pe ? "s-diff" : s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span>${badge}</span></div>`;
   }).join("");
   el.innerHTML = h;
-  el.querySelectorAll(".f").forEach(d => d.onclick = () => { CUR = d.dataset.rel; OPEN = null; MERGE = null; EDIT = null; renderFiles(); renderFile(CUR); });
+  el.querySelectorAll(".f").forEach(d => d.onclick = () => {
+    if (d.dataset.rel === "__problems__") { renderProblems(); return; }
+    CUR = d.dataset.rel; OPEN = null; MERGE = null; EDIT = null; renderFiles(); renderFile(CUR);
+  });
   if ($("#bOvr")) $("#bOvr").onclick = () => setupOverride();
 }
 function legend() {
   return `<div class="legend">` + Object.keys(ST).map(k => `<span><span class="dot ${ST[k][0]}"></span>${ST[k][1]}</span>`).join("") + `</div>`;
 }
 function renderFile(rel) {
+  if (rel === "__problems__") { renderProblems(); return; }
   const f = FILES[rel], v = $("#view");
   const head = `<div class="fhead"><h2>${esc(rel)}</h2>`;
-  if (EDIT === rel && f.work != null) { renderEditor(rel); return; }
+  if (EDIT === rel && f.work != null) { renderEditor(rel); addProblemsPanel(rel); return; }
+  setTimeout(() => addProblemsPanel(rel), 0);
   if (f.work == null) {
     const so = socOnlyFile(rel);
     v.innerHTML = head + `</div><p>${so ? "<b>SoC-only file</b> by rules: normally not used on the SBC." : "This file exists only on the SoC."}</p>
@@ -1023,6 +1046,8 @@ async function doSave(rel, text) {
   busy("Saving " + rel + " on the SBC (backup first)...");
   try {
     const r = await api("/api/save?path=" + encodeURIComponent(rel), { method: "POST", body: text });
+    if (!RESTORING) SESSION.push({ rel, backup: r.backup || null });
+    delete TEXTCACHE[rel];
     if (r.backup && !LISTS.backups.includes(r.backup)) LISTS.backups.push(r.backup);
     if (!LISTS.sbc.includes(rel)) LISTS.sbc.push(rel);
     busy();
@@ -1082,6 +1107,7 @@ async function deleteFile(rel) {
   busy("Deleting...");
   try {
     const r = await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
+    SESSION.push({ rel, backup: r.backup || null, deleted: true });
     if (r.backup) LISTS.backups.push(r.backup);
     LISTS.sbc = LISTS.sbc.filter(x => x !== rel);
     if (FILES[rel].soc != null) { FILES[rel].orig = FILES[rel].work = null; FILES[rel].dirty = false; } else delete FILES[rel];
@@ -1090,18 +1116,362 @@ async function deleteFile(rel) {
   } catch (e) { busy(); alertBox("Delete failed", esc(e.message)); }
 }
 
+/* ---------------- config check: everything that stops Klipper, or looks wrong ---------------- */
+let VALID = null, TEXTCACHE = {}, SESSION = [], RESTORING = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function sbcText(rel) {
+  const f = FILES[rel];
+  if (f && f.orig != null) return f.orig;       // what is on the SBC now (not unsaved edits)
+  if (!(rel in TEXTCACHE)) TEXTCACHE[rel] = await api("/api/file?side=sbc&path=" + encodeURIComponent(rel));
+  return TEXTCACHE[rel];
+}
+const stripInline = l => l.replace(/\s[#;].*$/, "");
+const stripStrings = l => l.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+// Jinja check of a template value (Klipper: { } expressions, {% %} statements)
+function jinjaCheck(lines) {
+  const stack = [], OPEN = ["if", "for", "macro", "call", "filter", "raw"];
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = stripStrings(stripInline(lines[i]));
+    for (const m of l.matchAll(/\{%-?\s*(\w+)/g)) {
+      const t = m[1];
+      if (OPEN.includes(t)) stack.push({ t, i });
+      else if (t === "elif" || t === "else") { if (!stack.length || !["if", "for"].includes(stack[stack.length - 1].t)) return { i, msg: `{% ${t} %} without {% if %}` }; }
+      else if (t.startsWith("end")) {
+        const want = t.slice(3);
+        if (!OPEN.includes(want)) continue;
+        if (!stack.length) return { i, msg: `{% ${t} %} without {% ${want} %}` };
+        const top = stack.pop();
+        if (top.t !== want) return { i, msg: `{% ${t} %} closes {% ${top.t} %} (line ${top.i + 1} of the value)` };
+      }
+    }
+    for (const c of l) { if (c === "{") depth++; else if (c === "}") { depth--; if (depth < 0) return { i, msg: "'}' without '{'" }; } }
+  }
+  if (stack.length) { const t = stack[stack.length - 1]; return { i: t.i, msg: `{% ${t.t} %} is never closed ({% end${t.t} %} missing)` }; }
+  if (depth > 0) return { i: lines.length - 1, msg: "'{' without '}'" };
+  return null;
+}
+const PY_LITERAL = /^(-?\d+(\.\d*)?([eE][-+]?\d+)?|-?\.\d+|True|False|None|'[\s\S]*'|"[\s\S]*"|\[[\s\S]*\]|\{[\s\S]*\}|\([\s\S]*\))$/;
+
+async function checkConfig(getText, files) {
+  const sbc = new Set(files), issues = [], visited = new Set(), order = [];
+  const defs = new Map(), saved = new Map();
+  const add = (sev, file, line, section, msg, hint) => issues.push({ sev, file, line, section, msg, hint });
+  async function visit(rel, stack, from) {
+    if (stack.includes(rel)) {
+      add("error", from.file, from.line, null, `Include loop: ${[...stack, rel].join(" > ")}`, "Klipper stops on recursive includes: remove one of these includes.");
+      return;
+    }
+    let text;
+    try { text = await getText(rel); } catch (e) { add("error", rel, 0, null, "Cannot read the file: " + e.message, "Press Check diff again."); return; }
+    if (!visited.has(rel)) { visited.add(rel); order.push(rel); }
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    let sec = null, opt = null, inSave = false, savedSec = null, nonAscii = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i], n = i + 1;
+      if (SAVE_RE.test(raw)) {
+        if (rel !== "printer.cfg") add("warn", rel, n, null, "SAVE_CONFIG block outside printer.cfg", "Klipper reads and writes SAVE_CONFIG only in printer.cfg: remove it from this file.");
+        inSave = true; sec = null; opt = null; continue;
+      }
+      if (inSave) {
+        if (rel !== "printer.cfg") continue;
+        const h = /^#\*#\s*\[([^\]]+)\]/.exec(raw), o = /^#\*#\s*([A-Za-z0-9_]+)\s*[:=]/.exec(raw);
+        if (h) { savedSec = normKey(h[1]); if (!saved.has(savedSec)) saved.set(savedSec, new Map()); }
+        else if (o && savedSec) saved.get(savedSec).set(o[1].toLowerCase(), n);
+        else if (raw.trim() && !raw.startsWith("#*#")) add("error", rel, n, null, "Line inside the SAVE_CONFIG block without '#*#': " + raw.trim(), "Everything after the SAVE_CONFIG line must start with #*#: move this line above the SAVE_CONFIG block.");
+        continue;
+      }
+      if (/[^\x00-\x7f]/.test(raw) && !/^\s*[#;]/.test(raw) && nonAscii++ < 3) add("info", rel, n, sec && sec.header, "Non-ASCII character: " + raw.trim().slice(0, 80), "Klipper reads UTF-8, so this is usually fine; check it if the line misbehaves (smart quotes, special spaces).");
+      if (!raw.trim() || /^\s*[#;]/.test(raw)) continue;           // blank lines may sit inside multi-line values
+      if (raw[0] === "[") {
+        opt = null;
+        const m = /^\[([^\]]*)\]\s*([#;].*)?$/.exec(raw);
+        if (!m) { add("error", rel, n, null, "Malformed section header: " + raw.trim(), "A header is [name] alone on its line (a # comment after it is fine)."); sec = null; continue; }
+        const name = m[1].trim().replace(/\s+/g, " ");
+        if (!name) { add("error", rel, n, null, "Empty section header []", "Give the section a name or remove the line."); sec = null; continue; }
+        if (/^include\s/i.test(name)) {
+          sec = null;
+          const p = name.replace(/^include\s+/i, "").trim(), fr = { file: rel, line: n };
+          if (p.startsWith("/") || p.startsWith("~")) { add("info", rel, n, name, "Include with an absolute path, not checked: " + p, "Includes are usually relative to the file that contains them."); continue; }
+          const full = joinRel(dirOf(rel), p);
+          if ((dirOf(rel) + "/" + p).split("/").filter(x => x === "..").length > dirOf(rel).split("/").filter(Boolean).length) {
+            add("info", rel, n, name, "Include outside the config folder, not checked: " + p, ""); continue;
+          }
+          if (isGlob(p)) {
+            const re = globRe(full), hits = [...sbc].filter(x => re.test(x)).sort();
+            for (const h of hits) await visit(h, [...stack, rel], fr);
+          } else if (!/\.cfg$/i.test(p) || /(^|\/)\./.test(full)) {
+            add("info", rel, n, name, "Include not checked (not a .cfg, or in a hidden folder): " + p, "");
+          } else if (!sbc.has(full)) {
+            add("error", rel, n, name, `Include file '${p}' does not exist`, `Klipper stops at startup: create ${full} or remove (or comment out) this include.`);
+          } else await visit(full, [...stack, rel], fr);
+          continue;
+        }
+        const key = normKey(name);
+        sec = { key, header: name, file: rel, line: n, opts: new Map() };
+        if (!defs.has(key)) defs.set(key, []);
+        defs.get(key).push(sec);
+        if (/^gcode_macro\s/i.test(name) && name.split(" ").length > 2)
+          add("error", rel, n, name, `Macro name with spaces: [${name}]`, "Klipper refuses macro names with spaces: use _ instead.");
+        continue;
+      }
+      if (/^\s/.test(raw)) {
+        if (!opt) add("error", rel, n, sec && sec.header, "Indented line without an option above: " + raw.trim(), "Indented lines continue the previous option (e.g. after gcode:): add the option, or remove the indentation.");
+        else opt.value.push(raw);
+        continue;
+      }
+      if (!sec) { add("error", rel, n, null, "Option outside any section: " + raw.trim(), "Options must be under a [section] header; if it is a note, comment it out with #."); opt = null; continue; }
+      const m = /^([^:=\s][^:=]*?)\s*[:=](.*)$/.exec(raw);
+      if (!m) { add("error", rel, n, sec.header, "Not an option line: " + raw.trim(), "Options are 'name: value' (or 'name = value'); if it is a note, comment it out with #. Gcode lines go indented under 'gcode:'."); opt = null; continue; }
+      const k = m[1].trim().toLowerCase();
+      if (/\s/.test(k)) add("error", rel, n, sec.header, `Option name with spaces: '${m[1].trim()}'`, "Option names have no spaces (use _).");
+      if (sec.opts.has(k)) add("warn", rel, n, sec.header, `Option '${k}' set twice in [${sec.header}]`, `The last one wins (line ${n}): remove the one at line ${sec.opts.get(k).line}.`);
+      opt = { key: k, line: n, value: [m[2]] };
+      sec.opts.set(k, opt);
+    }
+  }
+  if (!sbc.has("printer.cfg")) add("error", "printer.cfg", 0, null, "printer.cfg not found on the SBC", "Klipper cannot start without it.");
+  else await visit("printer.cfg", [], null);
+
+  // checks on the merged config (Klipper merges sections with the same name; the last value wins)
+  const lastOpt = (key, o) => { let r = null; for (const d of defs.get(key) || []) if (d.opts.has(o)) r = { d, opt: d.opts.get(o) }; return r; };
+  const renames = new Map();
+  for (const [key, list] of defs) {
+    const first = list[0], typ = key.split(" ")[0];
+    const has = o => list.some(d => d.opts.has(o));
+    if ((typ === "gcode_macro" || typ === "delayed_gcode") && !has("gcode"))
+      add("error", first.file, first.line, first.header, `[${first.header}] has no gcode`, "Every macro needs 'gcode:' (it can be empty): add it, or remove the section.");
+    if (typ === "gcode_shell_command" && !has("command"))
+      add("error", first.file, first.line, first.header, `[${first.header}] has no command`, "gcode_shell_command needs 'command:'.");
+    // templates: gcode, *_gcode, gcode_* options
+    const tmplKeys = new Set(); list.forEach(d => d.opts.forEach((_, o) => { if (o === "gcode" || /(^|_)gcode($|_)/.test(o)) tmplKeys.add(o); }));
+    for (const o of tmplKeys) {
+      const v = lastOpt(key, o), err = jinjaCheck(v.opt.value);
+      if (err) add("error", v.d.file, v.opt.line + err.i, v.d.header, `Template error in '${o}': ${err.msg}`, "Klipper cannot load this template and stops: check the {% if/for %} ... {% endif/endfor %} pairs and the { } braces.");
+    }
+    if (typ === "gcode_macro") {
+      list.forEach(d => d.opts.forEach((op, o) => {
+        if (!o.startsWith("variable_")) return;
+        const v = [op.value[0], ...op.value.slice(1)].map(stripInline).join("\n").trim();
+        if (!PY_LITERAL.test(v)) add("error", d.file, op.line, d.header, `'${o}' is not a valid value: ${v.slice(0, 60)}`, "Macro variables are Python literals: numbers, True/False/None, or text in quotes (variable_name: 'text').");
+      }));
+      const rn = lastOpt(key, "rename_existing");
+      if (rn) {
+        const target = normKey(stripInline(rn.opt.value.join(" ")).trim());
+        if (renames.has(target)) add("error", rn.d.file, rn.opt.line, rn.d.header, `rename_existing '${target.toUpperCase()}' used twice (also in [${renames.get(target).header}])`, "Two macros cannot rename to the same command: change one of them.");
+        else renames.set(target, rn.d);
+        if (defs.has("gcode_macro " + target)) add("error", rn.d.file, rn.opt.line, rn.d.header, `rename_existing '${target.toUpperCase()}': a macro with that name exists`, "The new name would clash with [gcode_macro " + target.toUpperCase() + "]: pick another name.");
+      }
+    }
+    const files = [...new Set(list.map(d => d.file))];
+    if (files.length > 1) add("info", list[list.length - 1].file, list[list.length - 1].line, list[0].header,
+      `[${list[0].header}] is in ${list.map(d => d.file + ":" + d.line).join(", ")}`, "Klipper merges them: where an option is set twice, the file read last wins.");
+    const sv = saved.get(key);
+    if (sv) for (const [o, ln] of sv) for (const d of list) if (d.file !== "printer.cfg" && d.opts.has(o))
+      add("warn", d.file, d.opts.get(o).line, d.header, `'${o}' is also stored by SAVE_CONFIG (printer.cfg line ${ln})`, "SAVE_CONFIG refuses to save an option that comes from an included file: remove it here and let the calibration store it.");
+  }
+  for (const f of sbc) if (!visited.has(f) && !ignored(f))
+    add("info", f, 0, null, "Not included anywhere: Klipper ignores this file", "Include it from printer.cfg if you need it, otherwise it can be deleted.");
+  const worst = {};
+  for (const x of issues) worst[x.file] = Math.max(worst[x.file] || 0, SEV[x.sev]);
+  issues.sort((a, b) => worst[b.file] - worst[a.file] || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || SEV[b.sev] - SEV[a.sev] || a.line - b.line);
+  const byFile = {};
+  for (const x of issues) (byFile[x.file] = byFile[x.file] || []).push(x);
+  return { issues, byFile, defs, order, errors: issues.filter(x => x.sev === "error").length, warns: issues.filter(x => x.sev === "warn").length };
+}
+const SEV = { error: 3, warn: 2, info: 1 };
+async function runCheck() {
+  if (!LISTS) return null;
+  VALID = await checkConfig(sbcText, LISTS.sbc);
+  renderFiles();
+  return VALID;
+}
+const sevIcon = s => s === "error" ? `<span style="color:var(--red)">&#10006;</span>` : s === "warn" ? `<span style="color:var(--yellow)">&#9888;</span>` : `<span style="color:var(--blue)">&#8505;</span>`;
+function issueHtml(x, i, showFile) {
+  return `<div class="iss ${x.sev}"><div class="it">${sevIcon(x.sev)} <b>${showFile ? esc(x.file) + (x.line ? ":" + x.line : "") : x.line ? "line " + x.line : ""}</b>
+    ${x.section ? `<span class="isec">[${esc(x.section)}]</span>` : ""} ${esc(x.msg)}
+    ${x.hint ? `<div class="hint2">&#8594; ${esc(x.hint)}</div>` : ""}</div>
+    ${x.line || FILES[x.file] ? `<button data-go="${i}">Go</button>` : ""}</div>`;
+}
+function bindGo(root, list) { root.querySelectorAll("button[data-go]").forEach(b => b.onclick = () => goIssue(list[+b.dataset.go])); }
+async function goIssue(x) {
+  document.querySelectorAll(".modal-bg").forEach(m => m.remove());
+  if (FILES[x.file] && FILES[x.file].work != null) {
+    CUR = x.file; OPEN = null; MERGE = null; EDIT = x.file;
+    renderFiles(); renderFile(x.file);
+    if (x.line && MERGE) {
+      const i = Math.min(x.line - 1, MERGE.rows.length - 1);
+      MERGE.sel.r = new Set([i]); MERGE.anchor.r = i; paintSel();
+      const tr = document.querySelector(`#bcBody tr[data-i="${i}"]`);
+      if (tr) tr.scrollIntoView({ block: "center" });
+    }
+    return;
+  }
+  // a file not in the list (ignored, e.g. a plugin link): show it around the line
+  let t = "";
+  try { t = await sbcText(x.file); } catch (e) {}
+  const lines = t.split("\n"), a = Math.max(0, x.line - 8), b = Math.min(lines.length, x.line + 8);
+  alertBox(x.file, `${issueHtml(x, 0, true).replace(/<button[^>]*>Go<\/button>/, "")}<pre>${lines.slice(a, b).map((l, k) => (a + k + 1 === x.line ? "> " : "  ") + String(a + k + 1).padStart(4) + "  " + esc(l)).join("\n")}</pre>`);
+}
+function renderProblems() {
+  CUR = "__problems__"; OPEN = null; MERGE = null; EDIT = null;
+  renderFiles();
+  const v = $("#view");
+  if (!VALID) { v.innerHTML = `<div class="empty">Press Check config</div>`; return; }
+  const list = VALID.issues;
+  let h = `<div class="fhead"><h2>Config check</h2><span class="dirty">${VALID.errors} error(s), ${VALID.warns} warning(s), ${list.length - VALID.errors - VALID.warns} note(s)</span>
+    <span style="flex:1"></span><button id="bRecheck">Check again</button></div>
+    <p style="color:var(--dim)">Checks the files saved on the SBC (what Klipper reads), following the includes from printer.cfg. Errors stop Klipper at startup.</p>`;
+  if (!list.length) h += `<p>&#10004; No problems found.</p>`;
+  let last = null;
+  list.forEach((x, i) => { if (x.file !== last) { h += `<h3 class="ifile">${esc(x.file)}</h3>`; last = x.file; } h += issueHtml(x, i, false); });
+  v.innerHTML = h;
+  bindGo(v, list);
+  $("#bRecheck").onclick = async () => { busy("Checking the config..."); try { await runCheck(); } finally { busy(); } renderProblems(); };
+}
+
+function addProblemsPanel(rel) {
+  const list = VALID && VALID.byFile[rel] ? VALID.byFile[rel] : [];
+  const v = $("#view");
+  if (!list.length || !v || v.querySelector(".probs")) return;
+  const d = document.createElement("div");
+  d.className = "probs";
+  d.innerHTML = `<b>Config check: ${list.length} item(s) in this file</b>` + list.map((x, i) => issueHtml(x, i, false)).join("");
+  const head = v.querySelector(".fhead");
+  if (head) head.after(d); else v.prepend(d);
+  bindGo(d, list);
+}
+
+/* ---------------- Klipper error after a restart ---------------- */
+const KHINTS = [
+  [/Option '([^']+)' in section '([^']+)' must be specified/, m => `Add '${m[1]}:' to [${m[2]}].`],
+  [/Section '([^']+)' is not a valid config section/, m => `Klipper has no module for [${m[1]}]: a typo, or a module/plugin that is missing on the SBC. Comment the section out or install the module.`],
+  [/Option '([^']+)' is not valid in section '([^']+)'/, m => `[${m[2]}] has no option '${m[1]}': a typo, or an option of another Klipper version. Remove or fix it.`],
+  [/Include file '([^']+)' does not exist/, m => `Create the file, or remove the include of '${m[1]}'.`],
+  [/Recursive include/, () => "Two files include each other: remove one of the includes."],
+  [/Error loading template '([^']+)'/, m => `Jinja error in ${m[1]}: check {% %} pairs and { } braces.`],
+  [/Unable to parse option '([^']+)' in section '([^']+)'/, m => `The value of '${m[1]}' in [${m[2]}] has the wrong format (number, list, pin...).`],
+  [/Unknown pin chip name '([^']+)'/, m => `No [mcu ${m[1]}] section: check the MCU names in the pins.`],
+  [/pin ([^ ]+) used multiple times/, m => `Pin ${m[1]} is used by two sections: remove one, or use a pin alias / shared pin.`],
+  [/already registered/, () => "Two macros or commands with the same name: rename one, or use rename_existing."],
+  [/Existing command '([^']+)' not found in gcode_macro rename/, m => `rename_existing targets '${m[1]}', which does not exist (yet): remove rename_existing, or check the include order.`],
+  [/(mcu '[^']+'|MCU).*(Unable to (open|connect)|Timeout|Serial connection closed)/i, () => "An MCU is not reachable: check the tunnel (ttyGS*) and that the printer is on."],
+  [/File contains parsing errors/, () => "A line is not valid config syntax: see the line in the message."],
+  [/Multi-line options are not supported|Option '([^']+)' in section '([^']+)' is not a valid literal/, () => "A macro variable is not a valid literal: put text in quotes."]
+];
+function locateKlipperError(msg) {
+  const out = { hint: "Read the message; the full log is klippy.log on the SBC.", file: null, line: 0, section: null };
+  for (const [re, h] of KHINTS) { const m = re.exec(msg); if (m) { out.hint = h(m); break; } }
+  const defs = VALID ? VALID.defs : new Map();
+  const pe = /parsing errors: (\S+)[\s\S]*?\[line\s*(\d+)\]/.exec(msg);
+  if (pe) { out.file = pe[1].replace(/^.*\/config\//, ""); out.line = +pe[2]; return out; }
+  const inc = /Include file '([^']+)' does not exist/.exec(msg);
+  if (inc && VALID) { const x = VALID.issues.find(i => i.msg.includes("does not exist")); if (x) return Object.assign(out, { file: x.file, line: x.line, section: x.section }); }
+  const sm = /section '([^']+)'/i.exec(msg) || /\[([^\]]+)\]/.exec(msg) || /template '([^':]+)/.exec(msg);
+  const om = /Option '([^']+)'/.exec(msg);
+  if (sm && defs.has(normKey(sm[1]))) {
+    const list = defs.get(normKey(sm[1]));
+    let d = list[list.length - 1], line = d.line;
+    if (om) for (const x of list) if (x.opts.has(om[1].toLowerCase())) { d = x; line = x.opts.get(om[1].toLowerCase()).line; }
+    Object.assign(out, { file: d.file, line, section: d.header });
+  }
+  return out;
+}
+async function waitKlipper() {
+  const t0 = Date.now();
+  let st = "starting";
+  await sleep(3000);
+  while (Date.now() - t0 < 120000) {
+    try { st = (await api("/api/mr?what=server_info")).result.klippy_state || "unknown"; } catch (e) { st = "Moonraker not answering"; }
+    if (["ready", "error", "shutdown"].includes(st)) break;
+    busy(`Restarting Klipper... (${st})`);
+    await sleep(2000);
+  }
+  return st;
+}
+async function restartAndWatch(force) {
+  busy("Restarting Klipper...");
+  try { await api("/api/restart" + (force ? "?force=1" : ""), { method: "POST" }); }
+  catch (e) { busy(); await alertBox("Restart", esc(e.message)); return; }
+  const st = await waitKlipper();
+  busy();
+  if (st === "ready") {
+    SESSION = [];
+    await alertBox("Klipper", "&#10004; Klipper restarted and is <b>ready</b>.");
+    return;
+  }
+  let msg = "";
+  try { msg = (await api("/api/mr?what=printer_info")).result.state_message || ""; } catch (e) {}
+  if (!VALID) { try { await runCheck(); } catch (e) {} }
+  const loc = locateKlipperError(msg);
+  const changed = [...new Set(SESSION.map(x => x.rel))];
+  const html = `<div class="wl">&#10006; Klipper did not start (state: <b>${esc(st)}</b>).</div>
+    <pre>${esc(msg || "No message from Klipper (see klippy.log on the SBC).")}</pre>
+    ${loc.file ? `<p><b>Where:</b> ${esc(loc.file)}${loc.line ? ":" + loc.line : ""}${loc.section ? " [" + esc(loc.section) + "]" : ""}</p>` : ""}
+    <p><b>Suggestion:</b> ${esc(loc.hint)}</p>
+    ${changed.length ? `<p>Files changed in this session: ${esc(changed.join(", "))}. <b>Restore</b> puts back the versions from before this session (from the backups) and restarts Klipper.</p>` : ""}`;
+  const btns = [["Close", false]];
+  if (loc.file) btns.push(["Go", "go"]);
+  if (changed.length) btns.push(["Restore and restart", "restore", "danger"]);
+  const r = await modal("Klipper error", html, btns);
+  if (r === "go") goIssue({ file: loc.file, line: loc.line, section: loc.section, msg, hint: loc.hint, sev: "error" });
+  if (r === "restore") await restoreSession();
+}
+async function restoreSession() {
+  const first = new Map();
+  for (const x of SESSION) if (!first.has(x.rel)) first.set(x.rel, x);
+  RESTORING = true;
+  const done = [];
+  try {
+    for (const [rel, x] of first) {
+      if (x.backup) {
+        busy("Restoring " + rel + "...");
+        const t = await api("/api/sbc_get?path=" + encodeURIComponent(x.backup));
+        const r = await api("/api/save?path=" + encodeURIComponent(rel), { method: "POST", body: t });
+        if (r.backup) LISTS.backups.push(r.backup);
+        done.push(rel);
+      } else {                        // created in this session: remove it again
+        busy("Removing " + rel + "...");
+        await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
+        done.push(rel + " (removed)");
+      }
+    }
+  } catch (e) { busy(); RESTORING = false; await alertBox("Restore", "Restore stopped: " + esc(e.message) + "<br>Restored so far: " + esc(done.join(", "))); return; }
+  RESTORING = false;
+  SESSION = [];
+  busy();
+  await alertBox("Restore", "Restored: " + esc(done.join(", ")) + "<br>Klipper is restarted now.");
+  await loadAll(true, true);
+  await restartAndWatch(false);
+}
+
 /* ---------------- header buttons ---------------- */
 $("#bCheck").onclick = () => loadAll(true);
 $("#optCmt").onchange = e => { OPT.ignoreCmt = e.target.checked; renderFiles(); if (CUR) renderFile(CUR); };
 $("#bRestart").onclick = async () => {
   let st = "unknown";
   try { st = (await api("/api/state")).state; } catch (e) {}
+  if (st === "printing" || st === "paused") { await alertBox("Restart Klipper", `Printer state: <b>${esc(st)}</b>: Klipper is not restarted while printing.`); return; }
+  busy("Checking the config before the restart...");
+  try { await runCheck(); } catch (e) { busy(); await alertBox("Config check", esc(e.message)); return; } finally { busy(); }
   const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
-  const printing = st === "printing" || st === "paused";
-  if (!await confirmBox("Restart Klipper on the SBC", `Printer state: <b>${esc(st)}</b>.${printing ? "<div class='wl'>&#9888; The printer is printing: the restart is refused.</div>" : ""}
-     ${dirty.length ? `<div class="wl">&#9888; Not saved yet: ${esc(dirty.join(", "))}</div>` : ""}`, "Restart", "danger")) return;
-  try { await api("/api/restart", { method: "POST" }); alertBox("Restart", "Klipper restart requested."); }
-  catch (e) { alertBox("Restart", esc(e.message)); }
+  const shown = VALID.issues.filter(x => x.sev !== "info").sort((a, b) => SEV[b.sev] - SEV[a.sev]);
+  let html = `<p>Printer state: <b>${esc(st)}</b>.</p>`;
+  html += VALID.errors ? `<div class="wl">&#10006; <b>${VALID.errors} error(s)</b> found: Klipper will most likely stop at startup.</div>`
+       : `<p>&#10004; No errors found${VALID.warns ? `, ${VALID.warns} warning(s)` : ""}.</p>`;
+  html += shown.slice(0, 40).map((x, i) => issueHtml(x, i, true)).join("") + (shown.length > 40 ? `<p>... ${shown.length - 40} more: see Problems.</p>` : "");
+  if (dirty.length) html += `<div class="wl">&#9888; Not saved yet (not checked, Klipper won't see them): ${esc(dirty.join(", "))}</div>`;
+  const r = await modal("Restart Klipper on the SBC", html, [["Cancel", false], ["Show problems", "show"], [VALID.errors ? "Restart anyway" : "Restart", true, VALID.errors ? "danger" : "primary"]],
+    body => bindGo(body, shown));
+  if (r === "show") { renderProblems(); return; }
+  if (r !== true) return;
+  await restartAndWatch(false);
+};
+$("#bCheckCfg").onclick = async () => {
+  busy("Checking the config...");
+  try { await runCheck(); } catch (e) { busy(); return alertBox("Config check", esc(e.message)); }
+  busy();
+  renderProblems();
 };
 $("#bSettings").onclick = async () => {
   let s;
@@ -1170,7 +1540,7 @@ $("#bBackups").onclick = async () => {
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.2.1"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.3.0"; } catch (e) {}
   try { RULES = await api("/api/rules"); prepRules(); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);

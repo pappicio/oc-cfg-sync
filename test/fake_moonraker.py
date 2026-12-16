@@ -6,6 +6,7 @@ from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 ROOT = sys.argv[1]
+KLIPPY = {"state": "ready", "msg": "Printer is ready"}   # set by POST /test/klippy (tests)
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body, ct="application/json"):
@@ -24,6 +25,10 @@ class H(BaseHTTPRequestHandler):
             p = os.path.join(ROOT, unquote(u.path[len("/server/files/config/"):]))
             if os.path.isfile(p): return self.send(200, open(p, "rb").read(), "text/plain")
             return self.send(404, "{}")
+        if u.path == "/server/info":
+            return self.send(200, json.dumps({"result": {"klippy_state": KLIPPY["state"], "klippy_connected": True}}))
+        if u.path == "/printer/info":
+            return self.send(200, json.dumps({"result": {"state": KLIPPY["state"], "state_message": KLIPPY["msg"]}}))
         if u.path == "/printer/objects/query":
             return self.send(200, json.dumps({"result": {"status": {"print_stats": {"state": os.environ.get("STATE", "standby")}}}}))
         self.send(404, "{}")
@@ -42,6 +47,10 @@ class H(BaseHTTPRequestHandler):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             open(dest, "wb").write(data)
             return self.send(201, json.dumps({"result": {"item": {"path": os.path.join(sub, fname)}}}))
+        if u.path == "/test/klippy":
+            n = int(self.headers.get("Content-Length") or 0)
+            KLIPPY.update(json.loads(self.rfile.read(n) or b"{}"))
+            return self.send(200, "{}")
         if u.path == "/printer/restart":
             return self.send(200, json.dumps({"result": "ok"}))
         self.send(404, "{}")

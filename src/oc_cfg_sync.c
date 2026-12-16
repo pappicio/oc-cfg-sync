@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.2.0"
+#define VERSION     "1.3.0"
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
@@ -1033,6 +1033,31 @@ static void h_restart(int fd, req_t *r)
     respond(fd, 200, "application/json", "{\"ok\":true}", 11);
 }
 
+/* Klipper state after a restart: /server/info (klippy_state) and /printer/info (state_message) */
+static void h_mr(int fd, req_t *r)
+{
+    char what[32], url[600], *data;
+    size_t len;
+    int code;
+    query_get(r->query, "what", what, sizeof what);
+    if (!strcmp(what, "server_info"))
+        moonraker_url(url, sizeof url, "/server/info");
+    else if (!strcmp(what, "printer_info"))
+        moonraker_url(url, sizeof url, "/printer/info");
+    else {
+        respond_err(fd, 400, "what: server_info or printer_info");
+        return;
+    }
+    code = curl_req(M_GET, url, TMP "/mr.json", NULL, 1, 10);
+    data = code ? read_file(TMP "/mr.json", &len) : NULL;
+    if (!data) {
+        respond_err(fd, 502, "Moonraker not reachable");
+        return;
+    }
+    respond(fd, code == 200 ? 200 : 502, "application/json", data, len);
+    free(data);
+}
+
 static void h_rules(int fd)
 {
     char path[600], *data;
@@ -1172,6 +1197,8 @@ static void handle(int fd)
         h_state(fd);
     else if (!strcmp(r.path, "/api/restart") && post)
         h_restart(fd, &r);
+    else if (!strcmp(r.path, "/api/mr"))
+        h_mr(fd, &r);
     else if (!strcmp(r.path, "/api/rules"))
         h_rules(fd);
     else if (!strcmp(r.path, "/api/settings"))
