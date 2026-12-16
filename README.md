@@ -1,62 +1,479 @@
 # OpenCreator Config Sync (oc-cfg-sync)
 
-OpenCreator plugin for the **Creator 5** that keeps the Klipper config of the **SBC** (tunneled mode) aligned with the SoC config of [opencreator-fs](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs) (`fs/usr/data/config`), file by file and **section by section / macro by macro**, like a small Beyond Compare.
+A web tool for the **Flashforge Creator 5 / 5 Pro** running OpenCreator that keeps the Klipper configuration of the **SBC** (Raspberry Pi, Radxa, Orange Pi... used in **tunneled mode**) aligned with the official **SoC configuration** published in [opencreator-fs](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs) (`fs/usr/data/config`).
 
-Nothing is written to the SBC without your confirmation, and every write is backed up first.
+Think of it as a small **Beyond Compare for Klipper configs**:
 
-## Install
+- it compares the two configurations **file by file** and **section by section / macro by macro** (`[stepper_x]`, `[gcode_macro START_PRINT]`, `[include ...]`, ...);
+- it knows the **differences that the tunnel needs** (paths, MCU serial ports, the remote beeper, ...) and does not report them as real differences;
+- it lets you copy **single lines, groups of lines, whole sections or whole files** from the SoC version to the SBC, edit any line by hand, and **always asks for confirmation** before writing;
+- every write to the SBC is **backed up first**, and backups can be viewed and restored from the page.
 
-On the Creator 5 (SSH):
+The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the other way.
+
+---
+
+## Contents
+
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Opening the page](#opening-the-page)
+- [Quick start](#quick-start)
+- [The page](#the-page)
+  - [Header](#header)
+  - [File list](#file-list)
+  - [Section list](#section-list)
+  - [Statuses](#statuses)
+  - [Section actions](#section-actions)
+- [Compare view (line by line)](#compare-view-line-by-line)
+  - [Selecting lines](#selecting-lines)
+  - [Right-click menu](#right-click-menu)
+  - [Editing a line](#editing-a-line)
+  - [Toolbar](#toolbar)
+- [Saving to the SBC](#saving-to-the-sbc)
+- [Warnings](#warnings)
+- [Backups and restore](#backups-and-restore)
+- [Restart Klipper](#restart-klipper)
+- [Settings](#settings)
+- [Rules (rules.json)](#rules-rulesjson)
+- [Ignored files](#ignored-files)
+- [How it works](#how-it-works)
+- [Files and folders used](#files-and-folders-used)
+- [HTTP API](#http-api)
+- [Security notes](#security-notes)
+- [Building](#building)
+- [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
+- [Uninstall](#uninstall)
+- [License](#license)
+
+---
+
+## Requirements
+
+- Creator 5 / 5 Pro with OpenCreator and the OpenCreator plugin manager (`oc-plugin`).
+- **Entware** (`/opt/bin/opkg`): the installer adds `curl` and `ca-bundle` if they are missing. Entware `curl` is used for HTTPS to GitHub (the system `curl` of the printer has no SSL).
+- Internet access from the printer (GitHub) for **Check diff**.
+- An SBC running Klipper + Moonraker (tunneled mode). In tunneled mode the plugin finds the SBC's Moonraker by itself; otherwise set its URL in [Settings](#settings).
+
+The plugin runs **on the Creator**, also when the Creator is in tunneled mode (Klipper and Moonraker stopped on the printer). It does not install anything on the SBC: it only reads and writes config files through the SBC's Moonraker.
+
+---
+
+## Installation
+
+On the Creator (SSH):
 
 ```
 oc-plugin install https://github.com/pappicio/oc-cfg-sync.git
 ```
 
-Then open `http://<printer>:8791/`.
+The installer:
 
-Needs Entware `curl` (HTTPS to GitHub): the installer adds it with `opkg` if missing.
+1. refuses to install anywhere but a Creator (`/usr/data/opencreator` must exist);
+2. checks that the compiled daemon `bin/oc-cfg-sync` is present and runs;
+3. installs Entware `curl` + `ca-bundle` if missing;
+4. checks that GitHub is reachable over HTTPS (a warning only);
+5. prints the page address.
 
-## How it works
+The daemon is an oc-plugin **startup item** (type `service`): oc-plugin starts it at boot and restarts it if it stops. No init scripts or other services are added.
 
-- **Check diff** downloads the SoC `.cfg` files from GitHub into `/tmp/oc-cfg-sync/soc` (one GitHub API call for the file list, then `raw.githubusercontent.com`), and the SBC `.cfg` files through Moonraker (`/server/files`, root `config`) into `/tmp/oc-cfg-sync/sbc`.
-- The page compares them. Files: only on SoC → **Add**, only on SBC → **Delete** (or keep), on both → section list.
-- Sections (`[section]`, `[gcode_macro X]`, `[include ...]`, same name on both sides):
+Update: `oc-plugin update oc-cfg-sync`. Remove: `oc-plugin remove oc-cfg-sync`.
 
-| | status | actions |
+---
+
+## Opening the page
+
+```
+http://<printer-ip>:8791/
+http://opencreatorsoc.local:8791/      (with opencreator-mdns)
+```
+
+The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
+
+The header shows the versions of the daemon and of the page (`v1.1.4 / ui 1.1.4`): if a number is older than expected, the daemon or the page was not updated.
+
+---
+
+## Quick start
+
+1. Open the page and press **Check diff**.
+2. Pick a file on the left: files with a red dot have real differences.
+3. In the section list, **double-click** a red section (or press **Compare**).
+4. Select the SoC lines you want (click, drag, Ctrl+click, Shift+click), **right-click → Copy to SBC**.
+5. Press **Apply to SBC copy...**, confirm.
+6. Press **Save to SBC...**, check the change list, confirm.
+7. When you are done with all files, press **Restart Klipper**.
+
+Nothing is written to the SBC before step 6.
+
+---
+
+## The page
+
+### Header
+
+| Control | What it does |
+|---|---|
+| **Check diff** | Downloads the SoC config from GitHub and the SBC config through Moonraker, then compares everything. If some files have unsaved changes, it asks before discarding them. |
+| **comments don't count as differences** | When ticked, a section that differs only in comments (lines starting with `#` or `;`, and inline comments) is shown as *differs only in comments* instead of *different*. |
+| Source / target | `SoC: owner/repo@branch/folder → SBC: Moonraker URL` |
+| **Backups** | Lists the backups made on the SBC, with View and Restore. |
+| **Restart Klipper** | Restarts Klipper on the SBC (refused while printing). |
+| **Settings** | Text size, ignore list, repository, Moonraker URL, API key. |
+
+### File list
+
+Every `.cfg` file found on either side (minus the [ignored files](#ignored-files)), with a coloured dot and a short summary, for example `2 different, 3 to add, 1 tunnel rules`.
+
+| Case | What you can do |
+|---|---|
+| File on **both** sides | Open it: section list. |
+| File **only on the SoC** | **Add to SBC...**: shows the whole file with the tunnel rules already applied and any [warnings](#warnings), then writes it. A file in `soc_only_files` is marked *SoC-only file (rules)* and the confirmation is red. |
+| File **only on the SBC** | **Delete from SBC...** (backup first), or just leave it. |
+
+A dot after the name means the file has changes not yet saved to the SBC.
+
+### Section list
+
+For a file present on both sides, every section and macro is listed once, in SoC order. Sections found only on the SBC are placed right after the SBC section that precedes them. Extra rows:
+
+- **(top of file)**: lines before the first section, when they differ;
+- **SAVE_CONFIG block**: the SBC's calibration block (`#*# <--- SAVE_CONFIG --->` to the end of the file). It is shown for information and is **never** compared, copied or changed.
+
+Comment lines directly above a section header (after a blank line) belong to that section and move with it.
+
+**Double-click** a row (or press **Compare**) to open the [compare view](#compare-view-line-by-line) under it. Double-click again, or **Close**, to close it.
+
+### Statuses
+
+| Dot | Status | Meaning |
 |---|---|---|
-| 🟢 | identical | - |
-| 🟢🔵 | tunnel equivalent (e.g. `creator5_beeper` ↔ `creator5_remote_beeper`) | View |
-| 🔵 | differs only by the tunnel rules (paths, `ttyS*` → `ttyGS*`) | Compare, Replace |
-| 🟣 | differs only in comments (checkbox in the header) | Compare, Replace |
-| 🟡 | only on SoC | Add |
-| ⚪ | only on SBC | Delete |
-| ◯ | SoC-only / SBC-only by rules | Add / Delete with a warning |
-| 🔴 | different | Compare, Replace |
+| 🟢 | identical | Same content (spaces at line ends and blank lines don't count). |
+| 🟢 with blue ring | tunnel equivalent | A pair of sections that do the same job on the two sides, from `section_pairs` in the rules. Example: SoC `[creator5_beeper]` ↔ SBC `[creator5_remote_beeper]`. Nothing to do. |
+| 🔵 | differs only by tunnel rules | Once the [rules](#rules-rulesjson) are applied to the SoC version (paths, MCU serial ports) it is identical to the SBC. Usually nothing to do. |
+| 🟣 | differs only in comments | Only with the header checkbox ticked. |
+| 🟡 | only on SoC | Missing on the SBC: probably new in opencreator-fs. |
+| ◯ | SoC-only (rules) | Missing on the SBC on purpose (`soc_only_sections`), e.g. `[danger_options]`, `[c5_mcu_flash]`. |
+| ⚪ | only on SBC | Present only on the SBC: yours, or removed from opencreator-fs. |
+| ◯ | SBC-only (rules) | Needed by the tunnel (`sbc_only_sections`), e.g. `[temperature_sensor host_pi]`. |
+| 🔴 | different | Real differences. |
 
-- **Compare** (or double-click a section/macro): SoC on the left (tunnel rules applied), SBC on the right, lines aligned like Beyond Compare. Select lines with click, drag, Ctrl+click or Shift+click, right-click on the SoC side: **Copy to SBC** (only that direction; on the SBC side right-click deletes or inserts lines). Double-click a line to edit it (Enter = new line, Esc = done, paste of several lines works); Undo, Realign, then **Apply to SBC copy**.
-- ⚠ warnings when what you copy contains SoC-only things (`/usr/data`, `/opt/bin`, `/dev/ttyS*`, `cmd_pwm`, ...) or when you delete SBC-only things (`creator5_remote_beeper`, `temperature_sensor host_pi`, ...).
-- All edits go to a working copy; **Save to SBC** shows the full change and writes the file through Moonraker. The `SAVE_CONFIG` block of the SBC is never touched.
-- **Backups**: before every write or delete the SBC file is copied to `config/oc-cfg-sync-backup/<date>/<file>.bak` on the SBC; the Backups button shows them, with View and Restore.
-- **Restart Klipper** is separate and refused while printing.
+A ⚠ with a number next to a section name means the SoC version contains things that do not belong on the SBC (see [Warnings](#warnings)); hover it for the list.
 
-The daemon (`src/oc_cfg_sync.c`, static C) only moves files; parsing, rules and diffs run in the browser, so it uses almost no RAM on the printer.
+### Section actions
 
-## Rules
+All of these change only the **working copy** of the file. **Save to SBC...** writes it.
 
-`rules.json` (plugin folder) holds the SoC → SBC mapping and `ignore_files` (default: `grumpyscreen.cfg`, `plugins/**` oc-plugin links, Klipper's `printer-*.cfg` autosave backups, `*variables.cfg`; hidden folders like `.opencreator-updater/` are always skipped): paths, MCU serial ports, section pairs, SoC-only / SBC-only sections and files, warning patterns. To customize it, copy it to the plugin data folder (`/usr/data/opencreator/plugins/.data/oc-cfg-sync/rules.json`): that copy wins and survives updates.
+| Button | On | What it does |
+|---|---|---|
+| **Compare** | any section | Opens the line-by-line compare view (same as double-click). |
+| **Replace** | 🔵 🟣 🔴 | Replaces the SBC section with the SoC one, tunnel rules applied. Shows both versions and the warnings before confirming. |
+| **Add** | 🟡 ◯ | Adds the SoC section to the SBC file, tunnel rules applied, right after the closest previous SoC section that exists on the SBC (so the order follows the SoC file). |
+| **Delete** | ⚪ ◯ | Removes the section from the SBC file. Sections listed in `sbc_only_sections` get a red warning. |
+| **View** | tunnel equivalent | Shows the two sections side by side. |
+| **Revert** | file | Drops every unsaved change of the file. |
+
+---
+
+## Compare view (line by line)
+
+Double-click a section (or press **Compare**): two aligned panes open under it.
+
+- **Left: SoC**, with the tunnel rules already applied (paths converted, MCU serial ports replaced). You can edit it as a scratch pad, but it is **never saved** anywhere.
+- **Right: SBC**: the result that will go into the SBC file.
+
+Lines are aligned like in Beyond Compare: equal lines face each other, a changed line faces its counterpart, a line that exists on one side only faces a hatched gap.
+
+| Colour | Meaning |
+|---|---|
+| none | Same line on both sides. |
+| red (left) / green (right) | Changed line. |
+| yellow (left) + gap (right) | Line only on the SoC. |
+| blue (right) + gap (left) | Line only on the SBC. |
+
+Long lines wrap; line numbers are counted separately for each side.
+
+### Selecting lines
+
+Selection never starts editing:
+
+| Mouse | Selection |
+|---|---|
+| **Click** a line (text or number) | That line only. |
+| **Click and drag** across lines | Every line between start and end. Dragging selects whole lines, not text. |
+| **Ctrl+click** (Cmd on Mac) | Adds or removes one line. |
+| **Shift+click** | Range from the last clicked line. |
+
+A selection belongs to one side: selecting on the right clears the left one and vice versa. Gaps can be selected too: copying a gap from the SoC removes the SBC line facing it, exactly like Beyond Compare.
+
+### Right-click menu
+
+Right-click a line (if it isn't selected, it becomes the selection). `Esc` or a click elsewhere closes the menu.
+
+On the **SoC side**:
+
+| Item | What it does |
+|---|---|
+| **Copy to SBC → (n lines)** | Every selected SoC line replaces the SBC line facing it (or fills the gap). A selected SoC gap removes the SBC line facing it. |
+| **Copy whole section to SBC →** | The whole SBC side becomes the SoC side. |
+
+On the **SBC side** (nothing can go to the SoC):
+
+| Item | What it does |
+|---|---|
+| **Delete on SBC (n lines)** | Removes the selected SBC lines. |
+| **Insert empty line below** | Adds an empty SBC line under the last selected one and starts editing it. |
+
+### Editing a line
+
+**Double-click** a line to edit it: the cursor goes where you clicked and the line gets a dark background. Only one line is edited at a time.
+
+| Key | While editing |
+|---|---|
+| typing | Changes the line. |
+| **Enter** | Splits the line at the cursor: a new line is created under it and the editing moves there. |
+| **Backspace** at the start of a line | Joins it with the previous line of the same side (an empty line is removed). |
+| **↑ / ↓** | Moves the editing to the previous / next line of the same side. |
+| **Paste** | One line: inserted at the cursor. Several lines: they become separate lines. Always plain text. |
+| **Esc** | Stops editing (a click elsewhere does the same). |
+
+Home / End follow the wrapped line on screen, like any editor with word wrap; Ctrl+Home / Ctrl+End go to the start / end of the whole line.
+
+### Toolbar
+
+| Button | What it does |
+|---|---|
+| **Undo** | Takes back the last copy, delete, insert, line split/join, paste or typing session (up to 100 steps). |
+| **Realign** | Re-runs the line alignment on the current content of both sides (useful after many manual edits). |
+| **All SoC → SBC** | Copies every line (same as *Copy whole section*). |
+| **Close** | Closes the view without applying anything. |
+| **Apply to SBC copy...** | Shows the resulting SBC section with any warnings and, after confirmation, puts it into the working copy of the file. If the SBC side is left empty, the section is removed (red confirmation). The `[section]` header line must stay. |
+
+---
+
+## Saving to the SBC
+
+**Save to SBC...** (top right of a file, enabled when the file has unsaved changes) opens a summary of every change in the file (`-` line now on the SBC, `+` new line, a few lines of context) plus the [warnings](#warnings) about the new lines. On **Save to SBC**:
+
+1. the current SBC file (as downloaded by the last Check diff) is uploaded to the [backup folder](#backups-and-restore);
+2. the new file is uploaded through Moonraker;
+3. the page shows the backup name.
+
+Klipper is **not** restarted: use **Restart Klipper** when all files are done.
+
+---
+
+## Warnings
+
+Before every copy, add, replace or save the page scans the lines that would go to the SBC for SoC-specific content that the rules could not convert (`soc_patterns`), for example:
+
+- `/usr/data/...` paths, `/usr/prog/...`, Entware `/opt/bin/...`;
+- `/dev/ttyS*` serial ports (the SBC uses `/dev/ttyGS*`);
+- `cmd_pwm` (the SoC buzzer binary);
+- SoC Python paths in `gcode_shell_command`.
+
+Each hit shows the line number, the reason and the line. With warnings the confirm button turns red: you can still go on, the decision is yours.
+
+Deleting a section listed in `sbc_only_sections` (tunnel beeper, host temperature sensor, ...) and adding a SoC-only section or file give a warning too.
+
+Comment lines are not scanned.
+
+---
+
+## Backups and restore
+
+Before every save, delete or restore, the SBC file is copied **on the SBC** to:
+
+```
+~/printer_data/config/oc-cfg-sync-backup/<YYYYmmdd-HHMMSS>/<path>.bak
+```
+
+The `.bak` extension keeps Klipper from ever including them. The folder is visible in Mainsail/Fluidd too.
+
+**Backups** lists them by date. For each file:
+
+- **View** shows the backup;
+- **Restore...** shows what would change against the current SBC file and, after confirmation, puts the backup back (the current file is backed up first, so a restore can be undone too).
+
+Backups are never deleted by the plugin; remove old ones from Mainsail/Fluidd when you like.
+
+---
+
+## Restart Klipper
+
+Asks the SBC's Moonraker for the printer state and, after confirmation, sends `POST /printer/restart`. It is **refused while printing or paused**, and the dialog also lists files with unsaved changes.
+
+---
 
 ## Settings
 
-Settings button: text size (this browser), files/folders to ignore (one pattern per line, `*` any name, `**` any folders; hidden `.folders` like `.opencreator-updater/` are always ignored), SoC repository, branch, folder, SBC Moonraker URL (default: the tunnel's, `OC_MOONRAKER_URL` from oc-plugin; set it if the printer is not tunneled), Moonraker API key if required. Saved in the plugin data folder.
+| Setting | Default | Notes |
+|---|---|---|
+| **Text size** | +2 | -2 to +10 points over the base size. Applied at once, kept in this browser (Cancel restores the old size). |
+| **Files / folders to ignore** | from `rules.json` | One pattern per line, see [Ignored files](#ignored-files). **Restore defaults** puts back the list from `rules.json`. Applied at once. |
+| **SoC repository** | `FlashForge-C5-Modding-Group/opencreator-fs` | `owner/repo` on GitHub, e.g. your fork. |
+| **Branch / tag** | `main` | |
+| **Config folder in the repository** | `fs/usr/data/config` | |
+| **SBC Moonraker URL** | empty = the tunnel's | Empty uses `OC_MOONRAKER_URL` given by oc-plugin (the SBC's Moonraker on a tunneled printer, see `oc-plugin moonraker --find`). Set it (e.g. `http://192.168.1.197:7125`) if the Creator is not tunneled, otherwise the page would compare the Creator with itself. |
+| **Moonraker API key** | empty | Only if the SBC's Moonraker requires one (HTTP 401). It is never shown back (`********`). |
 
-## Build
+Settings (except text size) are stored on the printer in `/usr/data/opencreator/plugins/.data/oc-cfg-sync/settings.conf`, kept across updates. Values cannot contain spaces or quotes. Repository, branch, folder and Moonraker changes are used by the next **Check diff**.
+
+---
+
+## Rules (rules.json)
+
+`rules.json` in the plugin folder describes how the SoC config maps to the tunneled SBC. To customize it, copy it to `/usr/data/opencreator/plugins/.data/oc-cfg-sync/rules.json`: that copy wins and survives updates.
+
+| Key | Meaning |
+|---|---|
+| `path_map` | `[from, to]` pairs applied to the SoC text (longest first). Default: `/usr/data/opencreator/klipper/config` → `~/printer_data/config`, `/usr/data/firmwareRes/config` → `~/printer_data/config/firmwareRes`, `/usr/data/gcodes` → `~/printer_data/gcodes`, `/usr/data/power_loss_recovery.json` → `~/printer_data/power_loss_recovery.json`. |
+| `serial_map` | Section → `serial:` value on the SBC. Default: `[mcu]` → `/dev/ttyGS0`, `[mcu eheaterboard]` → `/dev/ttyGS1`, `[mcu eboard]` → `/dev/ttyGS2`, `[mcu levelboard]` → `/dev/ttyGS3`. |
+| `section_pairs` | SoC section → SBC section that replaces it (*tunnel equivalent*). Default: `creator5_beeper` → `creator5_remote_beeper`. |
+| `soc_only_sections` | Sections that normally stay off the SBC: `creator5_beeper`, `danger_options`, `c5_mcu_flash`. |
+| `sbc_only_sections` | Sections the tunnel needs: `creator5_remote_beeper`, `temperature_sensor host_pi`. |
+| `ignore_files` | Default ignore list (see below). |
+| `soc_only_files` | Files that normally stay off the SBC: `ace/*`, `grumpyscreen.cfg`, `printer.dryer.cfg`. |
+| `soc_patterns` | `{"re": regex, "msg": text}` warnings for content going to the SBC. |
+| `sbc_patterns` | The same for SBC-specific content. |
+
+Section names are compared in lower case with single spaces, as Klipper does (`[gcode_macro START_PRINT]` = `[gcode_macro start_print]`).
+
+---
+
+## Ignored files
+
+Ignored files are left out of the list, the compare and every action.
+
+- **Always ignored**: anything inside a hidden folder or named with a leading dot (`.opencreator-updater/`, `.theme/`, `.fluidd-theme/`, ...). The daemon does not even download them.
+- **Default list** (`ignore_files`, editable in Settings):
+
+| Pattern | Why |
+|---|---|
+| `grumpyscreen.cfg` | Screen config of the printer, not used by Klipper. |
+| `plugins/**` | Links made by oc-plugin on the SBC. |
+| `printer-*.cfg` | Klipper's automatic `SAVE_CONFIG` backups (`printer-20261216_120000.cfg`). |
+| `*variables.cfg` | `save_variables` data files. |
+
+Pattern syntax: `*` any name (one folder level), `**` any number of folders, `?` one character. Examples: `ace/*`, `printer.dryer.cfg`, `KAMP_LiTE/**`. Only `.cfg` files are ever compared (`moonraker.conf` and similar are not).
+
+---
+
+## How it works
 
 ```
-make CROSS_COMPILE=/path/to/mips-xburst2-linux-gnu-
+ browser  ───────── HTTP :8791 ─────────  oc-cfg-sync (C, on the Creator)
+ (index.html: parse, rules,                   │  /opt/bin/curl
+  compare, merge, confirm)                    ├── GitHub API + raw.githubusercontent.com → /tmp/oc-cfg-sync/soc
+                                              └── SBC Moonraker /server/files (root=config) ⇄ /tmp/oc-cfg-sync/sbc
 ```
 
-produces `bin/oc-cfg-sync` (static, MIPS32r2 / nan2008). Commit it: `install.sh` refuses to install without it.
+- **Daemon** (`src/oc_cfg_sync.c`, static C, single process, ~600 KB): serves the page and moves files. **Check diff** makes one GitHub API call for the file list (`git/trees/<branch>?recursive=1`) and then downloads each `.cfg` from `raw.githubusercontent.com`; it lists and downloads the SBC files through Moonraker. Saves, deletes, backups and restarts go through Moonraker too. A failed download never replaces the previous good copy.
+- **Page** (`web/index.html`, no external libraries): parsing into sections, rules, statuses, alignment (LCS diff), merge and every confirmation run in the browser, so the daemon uses almost no RAM or CPU on the printer.
+
+---
+
+## Files and folders used
+
+| Where | What |
+|---|---|
+| Creator `/usr/data/opencreator/plugins/oc-cfg-sync/` | The plugin (daemon, page, rules). |
+| Creator `/usr/data/opencreator/plugins/.data/oc-cfg-sync/` | `settings.conf`, optional custom `rules.json`. |
+| Creator `/tmp/oc-cfg-sync/` | Downloaded copies (`soc/`, `sbc/`), lists. RAM, gone at reboot; Check diff refills it. |
+| Creator `/tmp/oc-plugin-oc-cfg-sync-oc-cfg-sync.log` | Daemon log (`oc-plugin logs oc-cfg-sync`). |
+| SBC `~/printer_data/config/` | The files you save. |
+| SBC `~/printer_data/config/oc-cfg-sync-backup/` | Backups. |
+
+---
+
+## HTTP API
+
+Used by the page; handy for scripts.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/` | The page. |
+| POST | `/api/fetch` | Check diff: download both sides, return the lists. |
+| GET | `/api/list` | Lists from the last Check diff (`soc`, `sbc`, `backups`, `source`, `moonraker`, `error`). |
+| GET | `/api/file?side=soc\|sbc&path=REL` | A downloaded file. |
+| GET | `/api/sbc_get?path=REL` | A file read live from the SBC (backups). |
+| POST | `/api/save?path=REL` | Body = new content. Backup, then upload. Returns `backup`. |
+| POST | `/api/delete?path=REL` | Backup, then delete on the SBC. |
+| GET | `/api/state` | Printer state from the SBC (`print_stats`). |
+| POST | `/api/restart[?force=1]` | Klipper restart (409 while printing without `force`). |
+| GET | `/api/rules` | Effective `rules.json`. |
+| GET/POST | `/api/settings` | Read / save settings (form-encoded). |
+
+---
+
+## Security notes
+
+- The page has no login, like the other OpenCreator pages: keep it on your LAN.
+- Paths are checked by the daemon: only plain relative names (`a-z A-Z 0-9 . _ - + /`), no `..`, only `.cfg` files can be written or deleted, nothing can be written into the backup folder.
+- `curl` is started directly (no shell), so file names and settings cannot inject commands.
+- The API key is stored on the printer and never sent back to the page.
+
+---
+
+## Building
+
+On the Ubuntu VM with the Ingenic toolchain:
+
+```
+make clean && make CROSS_COMPILE=/home/ubuntu/ingenic-toolchain/mips-xburst2-linux-toolchain-r6.0.0/bin/mips-xburst2-linux-gnu-
+```
+
+Output: `bin/oc-cfg-sync` (static, MIPS32r2, hard-float, nan2008, stripped). Commit it: `install.sh` refuses to install without it. `make STATIC=0` links dynamically.
+
+---
+
+## Tests
+
+`test/` holds an x86 test suite (not for the printer):
+
+```
+sh test/run_tests.sh
+```
+
+It needs `git`, `gcc`, `curl`, `python3`, Playwright (`pip install playwright`) and Chrome or Chromium. It:
+
+- clones the SoC and SBC configs from GitHub (sparse checkout);
+- builds the daemon natively into `test/work/` (`bin/` is left alone);
+- starts a fake GitHub API (file list) and a fake Moonraker (`test/fake_moonraker.py`) over a copy of `opencreator-tunnel/pi/config`, plus files that must be ignored;
+- `test_api.py`: fetch, file serving, path traversal refused, save with backup, delete, printer state, settings;
+- `test_ui.py` (headless Chrome): ignored files, statuses, hover and single click do not edit, drag multi-select, Ctrl multi-select, copy to SBC, delete on SBC, Undo, double-click editing with Enter and Esc, Apply, Save with backup, ignore list in Settings, text size.
+
+`test/work/` is git-ignored.
+
+---
+
+## Troubleshooting
+
+| Problem | Check |
+|---|---|
+| Page does not open | `oc-plugin status oc-cfg-sync`, `oc-plugin logs oc-cfg-sync`. |
+| Old behaviour after an update | The header versions: rebuild `bin/oc-cfg-sync`, `oc-plugin update oc-cfg-sync`, reload the page. |
+| `GitHub file list failed (HTTP 403)` | GitHub API rate limit (60 requests/hour per IP without a token): wait a bit. |
+| `GitHub ... (HTTP 0)` | No internet or no Entware `curl`/`ca-bundle` on the printer. |
+| `Moonraker ...: file list failed (HTTP 0, not reachable)` | Wrong Moonraker URL or SBC off. Set it in Settings, or run `oc-plugin moonraker --find`. |
+| `HTTP 401` | The SBC's Moonraker wants an API key: set it in Settings. |
+| The Creator compares with itself | The printer is not tunneled: set the SBC Moonraker URL in Settings. |
+| A file I don't care about is listed | Add it to the ignore list in Settings. |
+| Restart refused | The printer is printing or paused. |
+
+---
+
+## Uninstall
+
+```
+oc-plugin remove oc-cfg-sync
+```
+
+Stops the daemon and deletes `/tmp/oc-cfg-sync`. Backups on the SBC (`config/oc-cfg-sync-backup/`) are kept; with `--keep-data` the settings are kept too.
+
+---
 
 ## License
 
-GPL-3.0
+GNU General Public License v3.0 (GPL-3.0).
