@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.0.0"
+#define VERSION     "1.1.0"
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
@@ -434,6 +434,11 @@ static void list_free(list_t *l)
     l->n = 0;
 }
 
+static int hidden(const char *rel)
+{
+    return rel[0] == '.' || strstr(rel, "/.") != NULL;
+}
+
 static void soc_cb(const char *path, void *ctx)
 {
     list_t *l = ctx;
@@ -442,7 +447,7 @@ static void soc_cb(const char *path, void *ctx)
     if (strncmp(path, l->prefix, pl) || path[pl] != '/')
         return;
     rel = path + pl + 1;
-    if (!ends_with(rel, ".cfg") || !safe_rel(rel) || l->n >= MAX_FILES)
+    if (!ends_with(rel, ".cfg") || !safe_rel(rel) || hidden(rel) || l->n >= MAX_FILES)
         return;
     l->items[l->n++] = strdup(rel);
 }
@@ -452,6 +457,8 @@ static void sbc_cb(const char *path, void *ctx)
     list_t *l = ctx;
     int is_backup = strncmp(path, BACKUP_DIR "/", sizeof BACKUP_DIR) == 0;
     if (!safe_rel(path) || l->n >= MAX_FILES)
+        return;
+    if (!l->backups && hidden(path))
         return;
     if (l->backups ? (!is_backup || !ends_with(path, ".bak")) : (is_backup || !ends_with(path, ".cfg")))
         return;
