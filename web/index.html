@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OC Config Sync</title>
+<style>
+:root{--bg:#15171c;--panel:#1d2027;--panel2:#252932;--line:#333845;--fg:#d9dde5;--dim:#8a91a0;
+--green:#3fb950;--blue:#58a6ff;--yellow:#d29922;--red:#f85149;--grey:#8b949e;--purple:#bc8cff;--accent:#e8743b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0 12px 0 0;color:var(--accent)}
+header .info{color:var(--dim);font-size:12px;flex:1;min-width:200px}
+button{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer;font:inherit;font-size:13px}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{border-color:var(--red);color:var(--red)}
+button:disabled{opacity:.4;cursor:default}
+main{display:flex;height:calc(100vh - 54px)}
+#files{width:300px;min-width:240px;overflow:auto;border-right:1px solid var(--line);background:var(--panel)}
+#files .f{padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:6px;align-items:center}
+#files .f:hover{background:var(--panel2)} #files .f.sel{background:#2d3340;border-left:3px solid var(--accent)}
+#files .f .n{flex:1;word-break:break-all} #files .f .c{font-size:11px;color:var(--dim)}
+#view{flex:1;overflow:auto;padding:14px}
+.legend{font-size:12px;color:var(--dim);margin:4px 0 12px}
+.legend span{margin-right:12px;white-space:nowrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+.s-same{background:var(--green)} .s-pair{background:var(--green);box-shadow:0 0 0 2px var(--blue)}
+.s-tunnel{background:var(--blue)} .s-comments{background:var(--purple)} .s-add{background:var(--yellow)}
+.s-sbconly{background:var(--grey)} .s-diff{background:var(--red)} .s-rule{background:transparent;border:2px solid var(--dim)}
+table{border-collapse:collapse;width:100%}
+.sec td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+.sec tr:hover td{background:#1b1e25}
+.sec .name{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.sec .st{color:var(--dim);font-size:12px;white-space:nowrap}
+.sec .act{white-space:nowrap;text-align:right}
+.sec .act button{margin-left:4px;padding:3px 8px;font-size:12px}
+.warn{color:var(--yellow);font-size:12px}
+.fhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.fhead h2{margin:0;font-size:16px;font-family:ui-monospace,Consolas,monospace}
+.dirty{color:var(--yellow);font-size:12px}
+.merge{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;margin:6px 0 10px}
+.dtab{width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px;table-layout:fixed}
+.dtab td{padding:0 6px;white-space:pre-wrap;word-break:break-all;vertical-align:top}
+.dtab td.ln{width:34px;color:var(--dim);text-align:right;user-select:none}
+.dtab tr.eq td.t{color:#aab}
+.dtab td.del{background:#3d1f22} .dtab td.add{background:#1c3324} .dtab td.chg{background:#3a3218}
+.dtab tr.hctl td{white-space:normal;background:var(--panel2);padding:3px 6px;font-family:system-ui;font-size:12px}
+.dtab tr.hctl.soc td{border-left:3px solid var(--accent)}
+.hdr2{display:flex;font-size:12px;color:var(--dim);margin-bottom:4px}
+.hdr2 div{flex:1}
+textarea{width:100%;min-height:140px;background:#101216;color:var(--fg);border:1px solid var(--line);border-radius:6px;font:12px ui-monospace,Consolas,monospace;padding:6px}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:20}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:10px;max-width:min(1100px,95vw);max-height:90vh;display:flex;flex-direction:column;width:100%}
+.modal h3{margin:0;padding:12px 14px;border-bottom:1px solid var(--line);font-size:15px}
+.modal .mb{padding:12px 14px;overflow:auto}
+.modal .mf{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
+pre{background:#101216;border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;font-size:12px;margin:6px 0;white-space:pre-wrap;word-break:break-all}
+.wl{margin:6px 0;padding:8px;border:1px solid var(--yellow);border-radius:6px;background:#2a2312}
+.wl div{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+label.f{display:block;margin:8px 0 2px;color:var(--dim);font-size:12px}
+input[type=text],input[type=password]{width:100%;background:#101216;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
+#busy{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:30;font-size:16px}
+.empty{color:var(--dim);padding:40px;text-align:center}
+.pill{font-size:11px;padding:1px 6px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);margin-left:4px}
+</style>
+</head>
+<body>
+<header>
+  <h1>OC Config Sync</h1>
+  <button class="primary" id="bCheck">Check diff</button>
+  <label style="font-size:12px;color:var(--dim)"><input type="checkbox" id="optCmt" checked> comments don't count as differences</label>
+  <div class="info" id="info">SoC (GitHub) &rarr; SBC (Moonraker)</div>
+  <button id="bBackups">Backups</button>
+  <button id="bRestart">Restart Klipper</button>
+  <button id="bSettings">Settings</button>
+</header>
+<main>
+  <div id="files"><div class="empty">Press <b>Check diff</b></div></div>
+  <div id="view"><div class="empty">SoC config is downloaded from GitHub, the SBC config is read through Moonraker.<br>Nothing is written to the SBC without your confirmation; every write is backed up first.</div></div>
+</main>
+<div id="busy"><div id="busyMsg">Working...</div></div>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let RULES = null, LISTS = null, FILES = {}, CUR = null, OPEN = null;
+const OPT = { ignoreCmt: true };
+const ST = {
+  same:    ["s-same",    "identical"],
+  pair:    ["s-pair",    "tunnel equivalent"],
+  tunnel:  ["s-tunnel",  "differs only by tunnel rules"],
+  comments:["s-comments","differs only in comments"],
+  add:     ["s-add",     "only on SoC"],
+  soconly: ["s-rule",    "SoC-only (rules)"],
+  sbconly: ["s-sbconly", "only on SBC"],
+  sbcrule: ["s-rule",    "SBC-only (rules)"],
+  diff:    ["s-diff",    "different"]
+};
+
+/* ---------------- api ---------------- */
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const ct = r.headers.get("content-type") || "";
+  const body = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((body && body.error) || ("HTTP " + r.status));
+  return body;
+}
+function busy(msg) { $("#busyMsg").textContent = msg || ""; $("#busy").style.display = msg ? "flex" : "none"; }
+
+/* ---------------- modal ---------------- */
+function modal(title, html, buttons, onOpen, beforeOk) {
+  return new Promise(res => {
+    const bg = document.createElement("div");
+    bg.className = "modal-bg";
+    bg.innerHTML = `<div class="modal"><h3>${esc(title)}</h3><div class="mb">${html}</div><div class="mf"></div></div>`;
+    const mf = bg.querySelector(".mf"), body = bg.querySelector(".mb");
+    (buttons || [["OK", true, "primary"]]).forEach(([label, val, cls]) => {
+      const b = document.createElement("button");
+      b.textContent = label; if (cls) b.className = cls;
+      b.onclick = async () => {
+        if (val === true && beforeOk && (await beforeOk(body)) === false) return;
+        bg.remove(); res(val);
+      };
+      mf.appendChild(b);
+    });
+    document.body.appendChild(bg);
+    if (onOpen) onOpen(body);
+  });
+}
+const confirmBox = (title, html, ok = "Confirm", cls = "primary") => modal(title, html, [["Cancel", false], [ok, true, cls]]);
+const alertBox = (title, html) => modal(title, html);
+
+/* ---------------- cfg parsing ---------------- */
+const SAVE_RE = /^#\*#\s*<-+\s*SAVE_CONFIG\s*-+>/;
+const HDR_RE = /^\[([^\]]+)\]/;
+const isCmt = l => /^\s*[#;]/.test(l);
+const isBlank = l => !l.trim();
+const baseKey = k => k.replace(/ #\d+$/, "");
+function normKey(h) { return h.trim().replace(/\s+/g, " ").toLowerCase(); }
+
+function parseCfg(text) {
+  text = (text || "").replace(/\r\n/g, "\n");
+  const nl = text.endsWith("\n");
+  const lines = text.split("\n");
+  if (nl) lines.pop();
+  const si = lines.findIndex(l => SAVE_RE.test(l));
+  const save = si >= 0 ? lines.slice(si) : [];
+  const body = si >= 0 ? lines.slice(0, si) : lines;
+  const pre = [], secs = [];
+  let cur = null;
+  for (const l of body) {
+    const m = HDR_RE.exec(l);
+    if (!m) { (cur ? cur.lines : pre).push(l); continue; }
+    // comment lines right above a header, after a blank line, belong to that header
+    const prev = cur ? cur.lines : pre;
+    let i = prev.length;
+    while (i > 0 && isCmt(prev[i - 1])) i--;
+    let lead = [];
+    if (i < prev.length && i > 0 && isBlank(prev[i - 1])) lead = prev.splice(i);
+    cur = { header: m[1].trim(), key: normKey(m[1]), lead, lines: [l] };
+    secs.push(cur);
+  }
+  const seen = {};
+  for (const s of secs) { if (seen[s.key]) s.key += " #" + (++seen[s.key]); else seen[s.key] = 1; }
+  return { pre, secs, save, nl };
+}
+function serialize(p) {
+  const out = [...p.pre];
+  for (const s of p.secs) out.push(...s.lead, ...s.lines);
+  out.push(...p.save);
+  return out.join("\n") + (p.nl || !out.length ? "\n" : "");
+}
+function core(s) { const a = [...s.lead, ...s.lines]; while (a.length && isBlank(a[a.length - 1])) a.pop(); return a; }
+function tail(s) { let n = 0; for (let i = s.lines.length - 1; i > 0 && isBlank(s.lines[i]); i--) n++; return s.lines.slice(s.lines.length - n); }
+function blockFrom(lines, keepTail) {
+  // lines (lead+header+body) -> section object; lead = comments before the header
+  const hi = lines.findIndex(l => HDR_RE.test(l));
+  const lead = hi > 0 ? lines.slice(0, hi) : [];
+  const rest = hi >= 0 ? lines.slice(hi) : lines;
+  const m = HDR_RE.exec(rest[0] || "");
+  return { header: m ? m[1].trim() : "?", key: m ? normKey(m[1]) : "?", lead, lines: [...rest, ...(keepTail || [""])] };
+}
+
+/* ---------------- rules ---------------- */
+let PATHS = [];
+function prepRules() {
+  PATHS = (RULES.path_map || []).slice().sort((a, b) => b[0].length - a[0].length);
+  RULES._soc = (RULES.soc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
+  RULES._sbc = (RULES.sbc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
+  RULES._files = (RULES.soc_only_files || []).map(g => new RegExp("^" + g.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, ".") + "$"));
+}
+function xform(lines, key) {
+  let out = lines.map(l => { for (const [a, b] of PATHS) l = l.split(a).join(b); return l; });
+  const ser = (RULES.serial_map || {})[baseKey(key)];
+  if (ser) out = out.map(l => l.replace(/^(\s*serial\s*[:=]\s*)\S+/, "$1" + ser));
+  return out;
+}
+function xformText(text) {
+  const p = parseCfg(text);
+  p.pre = xform(p.pre, "");
+  for (const s of p.secs) { s.lead = xform(s.lead, s.key); s.lines = xform(s.lines, s.key); }
+  return serialize(p);
+}
+function norm(lines, ignoreCmt) {
+  return lines.filter(l => !isBlank(l) && !(ignoreCmt && isCmt(l)))
+    .map(l => (ignoreCmt ? l.replace(/\s+[#;]\s.*$/, "") : l).trim().replace(/\s+/g, " ")).join("\n");
+}
+function scan(lines, pats) {
+  const out = [];
+  lines.forEach((l, i) => {
+    if (isCmt(l)) return;
+    const code = l.replace(/\s+[#;]\s.*$/, "");
+    for (const p of pats) if (p.re.test(code)) { out.push({ n: i + 1, text: l, msg: p.msg }); break; }
+  });
+  return out;
+}
+const socOnlyFile = rel => RULES._files.some(r => r.test(rel));
+const inList = (list, key) => (list || []).includes(baseKey(key));
+function warnHtml(ws, title) {
+  if (!ws.length) return "";
+  return `<div class="wl"><b>&#9888; ${esc(title)}</b>` + ws.map(w => `<div>line ${w.n}: ${esc(w.msg)} &mdash; ${esc(w.text.trim())}</div>`).join("") + "</div>";
+}
+
+/* ---------------- diff (LCS) ---------------- */
+function diffLines(a, b) {
+  const n = a.length, m = b.length;
+  const A = a.map(l => l.replace(/\s+$/, "")), B = b.map(l => l.replace(/\s+$/, ""));
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const ops = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { ops.push({ t: "eq", a: i++, b: j++ }); }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) ops.push({ t: "del", a: i++ });
+    else ops.push({ t: "add", b: j++ });
+  }
+  while (i < n) ops.push({ t: "del", a: i++ });
+  while (j < m) ops.push({ t: "add", b: j++ });
+  // group: eq lines and hunks {soc:[...], sbc:[...]}
+  const items = []; let h = null;
+  for (const o of ops) {
+    if (o.t === "eq") { h = null; items.push({ eq: true, line: b[o.b], la: o.a + 1, lb: o.b + 1 }); continue; }
+    if (!h) { h = { soc: [], sbc: [], use: "sbc" }; items.push(h); }
+    if (o.t === "del") h.soc.push(a[o.a]); else h.sbc.push(b[o.b]);
+  }
+  return items;
+}
+
+/* ---------------- analysis ---------------- */
+function analyze(rel) {
+  const f = FILES[rel];
+  const A = parseCfg(f.soc), B = parseCfg(f.work);
+  const amap = new Map(A.secs.map(s => [s.key, s])), bmap = new Map(B.secs.map(s => [s.key, s]));
+  const pairs = RULES.section_pairs || {};
+  const usedB = new Set(), rows = [];
+  for (const s of A.secs) {
+    const b = bmap.get(s.key);
+    if (!b) {
+      const pk = pairs[baseKey(s.key)];
+      if (pk && bmap.get(pk)) { usedB.add(pk); rows.push({ key: s.key, a: s, b: bmap.get(pk), st: "pair" }); continue; }
+      rows.push({ key: s.key, a: s, b: null, st: inList(RULES.soc_only_sections, s.key) ? "soconly" : "add" });
+      continue;
+    }
+    usedB.add(b.key);
+    const ca = core(s), cb = core(b);
+    let st;
+    if (norm(ca, false) === norm(cb, false)) st = "same";
+    else {
+      const x = xform(ca, s.key);
+      if (norm(x, false) === norm(cb, false)) st = "tunnel";
+      else if (OPT.ignoreCmt && norm(x, true) === norm(cb, true)) st = "comments";
+      else st = "diff";
+    }
+    rows.push({ key: s.key, a: s, b, st });
+  }
+  // SBC-only sections, placed after the previous SBC section shown
+  B.secs.forEach((b, bi) => {
+    if (usedB.has(b.key) || amap.has(b.key)) return;
+    const row = { key: b.key, a: null, b, st: inList(RULES.sbc_only_sections, b.key) ? "sbcrule" : "sbconly" };
+    let pos = -1;
+    for (let k = bi - 1; k >= 0 && pos < 0; k--) pos = rows.findIndex(r => r.b && r.b.key === B.secs[k].key);
+    rows.splice(pos + 1, 0, row);
+  });
+  // text before the first section
+  if (norm(A.pre, OPT.ignoreCmt) !== norm(xform(B.pre, ""), OPT.ignoreCmt) && norm(xform(A.pre, ""), OPT.ignoreCmt) !== norm(B.pre, OPT.ignoreCmt))
+    rows.unshift({ key: "(top of file)", top: true, a: { lead: [], lines: A.pre }, b: { lead: [], lines: B.pre }, st: "diff" });
+  return { A, B, rows };
+}
+function fileSummary(rel) {
+  const f = FILES[rel];
+  if (f.soc == null) return { icon: "s-sbconly", text: "only on SBC" };
+  if (f.work == null) return { icon: socOnlyFile(rel) ? "s-rule" : "s-add", text: socOnlyFile(rel) ? "SoC-only file (rules)" : "only on SoC" };
+  const { rows } = analyze(rel);
+  const c = {};
+  rows.forEach(r => c[r.st] = (c[r.st] || 0) + 1);
+  const pend = (c.diff || 0) + (c.add || 0) + (c.tunnel || 0) + (c.comments || 0) + (c.sbconly || 0);
+  const icon = c.diff ? "s-diff" : c.add ? "s-add" : c.tunnel ? "s-tunnel" : c.comments ? "s-comments" : c.sbconly ? "s-sbconly" : "s-same";
+  const parts = [];
+  const short = { diff: "different", add: "to add", tunnel: "tunnel rules", comments: "comments", sbconly: "SBC-only" };
+  for (const k of ["diff", "add", "tunnel", "comments", "sbconly"]) if (c[k]) parts.push(c[k] + " " + short[k]);
+  return { icon, text: pend ? parts.join(", ") : "aligned" };
+}
+
+/* ---------------- load ---------------- */
+async function loadAll(fetchFirst) {
+  const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
+  if (fetchFirst && dirty.length && !await confirmBox("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`, "Discard and check", "danger")) return;
+  try {
+    if (fetchFirst) { busy("Downloading SoC config from GitHub and SBC config from Moonraker..."); LISTS = await api("/api/fetch", { method: "POST" }); }
+    else LISTS = await api("/api/list");
+    $("#info").innerHTML = `SoC: <b>${esc(LISTS.source)}</b> &rarr; SBC: <b>${esc(LISTS.moonraker)}</b>`;
+    if (LISTS.error) await alertBox("Problems", `<pre>${esc(LISTS.error)}</pre>`);
+    const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].sort((a, b) => (a.includes("/") - b.includes("/")) || a.localeCompare(b));
+    FILES = {};
+    let i = 0;
+    for (const rel of all) {
+      busy(`Reading files ${++i}/${all.length}`);
+      const soc = LISTS.soc.includes(rel) ? await api("/api/file?side=soc&path=" + encodeURIComponent(rel)) : null;
+      const sbc = LISTS.sbc.includes(rel) ? await api("/api/file?side=sbc&path=" + encodeURIComponent(rel)) : null;
+      FILES[rel] = { soc, orig: sbc, work: sbc, dirty: false };
+    }
+  } catch (e) { busy(); await alertBox("Error", esc(e.message)); return; }
+  busy();
+  renderFiles();
+  if (CUR && FILES[CUR]) renderFile(CUR); else { CUR = null; $("#view").innerHTML = `<div class="empty">${Object.keys(FILES).length ? "Pick a file" : "No files"}</div>`; }
+}
+
+/* ---------------- render ---------------- */
+function renderFiles() {
+  const el = $("#files");
+  const rels = Object.keys(FILES);
+  if (!rels.length) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
+  el.innerHTML = rels.map(rel => {
+    const s = fileSummary(rel);
+    return `<div class="f${rel === CUR ? " sel" : ""}" data-rel="${esc(rel)}"><span class="dot ${s.icon}"></span><span class="n">${esc(rel)}${FILES[rel].dirty ? ' <span class="dirty">&#9679;</span>' : ""}<br><span class="c">${esc(s.text)}</span></span></div>`;
+  }).join("");
+  el.querySelectorAll(".f").forEach(d => d.onclick = () => { CUR = d.dataset.rel; OPEN = null; renderFiles(); renderFile(CUR); });
+}
+function legend() {
+  return `<div class="legend">` + Object.keys(ST).map(k => `<span><span class="dot ${ST[k][0]}"></span>${ST[k][1]}</span>`).join("") + `</div>`;
+}
+function renderFile(rel) {
+  const f = FILES[rel], v = $("#view");
+  const head = `<div class="fhead"><h2>${esc(rel)}</h2>`;
+  if (f.work == null) {
+    const so = socOnlyFile(rel);
+    v.innerHTML = head + `</div><p>${so ? "<b>SoC-only file</b> by rules: normally not used on the SBC." : "This file exists only on the SoC."}</p>
+      <button class="primary" id="bAddFile">Add to SBC...</button><pre>${esc(f.soc)}</pre>`;
+    $("#bAddFile").onclick = () => addFile(rel);
+    return;
+  }
+  if (f.soc == null) {
+    v.innerHTML = head + `</div><p>This file exists only on the SBC (your own, or not in the SoC config).</p>
+      <button class="danger" id="bDelFile">Delete from SBC...</button><pre>${esc(f.work)}</pre>`;
+    $("#bDelFile").onclick = () => deleteFile(rel);
+    return;
+  }
+  const { rows, B } = analyze(rel);
+  let html = head + (f.dirty ? `<span class="dirty">&#9679; modified, not saved</span>` : "") +
+    `<span style="flex:1"></span><button id="bRevert" ${f.dirty ? "" : "disabled"}>Revert</button>
+     <button class="primary" id="bSave" ${f.dirty ? "" : "disabled"}>Save to SBC...</button></div>` + legend();
+  html += `<table class="sec">`;
+  rows.forEach((r, i) => {
+    const [cls, txt] = ST[r.st];
+    const ws = r.a && r.st !== "same" && r.st !== "pair" ? scan(xform(core(r.a), r.key), RULES._soc) : [];
+    let act = "";
+    if (["tunnel", "comments", "diff"].includes(r.st)) act += `<button data-a="cmp" data-i="${i}">Compare</button>`;
+    if (["tunnel", "comments", "diff"].includes(r.st) && !r.top) act += `<button data-a="rep" data-i="${i}">Replace</button>`;
+    if (r.st === "pair") act += `<button data-a="cmp" data-i="${i}">View</button>`;
+    if (r.st === "add" || r.st === "soconly") act += `<button data-a="add" data-i="${i}">Add</button>`;
+    if (r.st === "sbconly" || r.st === "sbcrule") act += `<button class="danger" data-a="del" data-i="${i}">Delete</button>`;
+    const nm = r.top ? r.key : (r.st === "pair" ? `[${r.a.header}] &harr; [${esc(r.b.header)}]` : `[${esc((r.a || r.b).header)}]`);
+    html += `<tr><td style="width:16px"><span class="dot ${cls}"></span></td><td class="name">${r.st === "pair" ? nm.replace(r.a.header, esc(r.a.header)) : nm}
+      ${ws.length && r.st !== "soconly" ? `<span class="warn" title="${esc(ws.map(w => w.msg).join("; "))}">&#9888; ${ws.length}</span>` : ""}</td>
+      <td class="st">${txt}</td><td class="act">${act}</td></tr>`;
+    if (OPEN === r.key) html += `<tr><td colspan="4"><div class="merge" id="mergeBox"></div></td></tr>`;
+  });
+  if (B.save.length) html += `<tr><td><span class="dot s-rule"></span></td><td class="name">SAVE_CONFIG block</td><td class="st">SBC calibration, never touched</td><td></td></tr>`;
+  html += `</table>`;
+  v.innerHTML = html;
+  $("#bSave").onclick = () => saveFile(rel);
+  $("#bRevert").onclick = async () => { if (await confirmBox("Revert", "Drop all changes to this file?", "Revert", "danger")) { f.work = f.orig; f.dirty = false; OPEN = null; renderFiles(); renderFile(rel); } };
+  v.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => rowAction(rel, rows[+b.dataset.i], b.dataset.a));
+  if (OPEN) { const r = rows.find(x => x.key === OPEN); if (r) renderMerge(rel, r); }
+}
+
+/* ---------------- section actions (on the working copy) ---------------- */
+function applyB(rel, mutate) {
+  const f = FILES[rel];
+  const B = parseCfg(f.work);
+  mutate(B);
+  f.work = serialize(B);
+  f.dirty = f.work !== f.orig;
+  renderFiles();
+  renderFile(rel);
+}
+async function rowAction(rel, r, a) {
+  if (a === "cmp") { OPEN = OPEN === r.key ? null : r.key; renderFile(rel); return; }
+  if (a === "add" || a === "rep") {
+    const lines = xform(core(r.a), r.key);
+    const ws = scan(lines, RULES._soc);
+    const extra = r.st === "soconly" ? warnHtml([{ n: 1, text: "[" + r.a.header + "]", msg: "SoC-only section by rules: it may not work on the SBC" }], "SoC-only section") : "";
+    const what = a === "add" ? "Add to the SBC copy" : "Replace the SBC version with the SoC one (tunnel rules applied)";
+    if (!await confirmBox(`${a === "add" ? "Add" : "Replace"} [${r.a.header}]`,
+      `${what}:${extra}${warnHtml(ws, "Contains SoC-specific content")}<pre>${esc(lines.join("\n"))}</pre>${a === "rep" ? `Current SBC version:<pre>${esc(core(r.b).join("\n"))}</pre>` : ""}
+       <p class="dim">Changes the working copy only: <b>Save to SBC</b> writes the file.</p>`, a === "add" ? "Add" : "Replace", ws.length || extra ? "danger" : "primary")) return;
+    applyB(rel, B => {
+      if (a === "rep") {
+        const i = B.secs.findIndex(s => s.key === r.b.key);
+        B.secs[i] = blockFrom(lines, tail(B.secs[i]));
+      } else {
+        // after the closest previous SoC section that exists on the SBC
+        const A = parseCfg(FILES[rel].soc);
+        const ai = A.secs.findIndex(s => s.key === r.a.key);
+        let pos = -1;
+        for (let k = ai - 1; k >= 0 && pos < 0; k--) pos = B.secs.findIndex(s => s.key === A.secs[k].key);
+        if (pos < 0) {
+          for (let k = ai + 1; k < A.secs.length && pos < 0; k++) { const q = B.secs.findIndex(s => s.key === A.secs[k].key); if (q >= 0) pos = q - 1; }
+          if (pos < 0 && !B.secs.length) pos = -1; else if (pos < 0) pos = B.secs.length - 1;
+        }
+        const prev = pos >= 0 ? B.secs[pos] : null;
+        if (prev && !isBlank(prev.lines[prev.lines.length - 1])) prev.lines.push("");
+        if (!prev && B.pre.length && !isBlank(B.pre[B.pre.length - 1])) B.pre.push("");
+        B.secs.splice(pos + 1, 0, blockFrom(lines, [""]));
+      }
+    });
+    return;
+  }
+  if (a === "del") {
+    const ws = r.st === "sbcrule" ? warnHtml([{ n: 1, text: "[" + r.b.header + "]", msg: "SBC-specific section by rules: the tunnel may need it" }], "SBC-specific section") : "";
+    if (!await confirmBox(`Delete [${r.b.header}]`, `Remove from the SBC copy:${ws}<pre>${esc(core(r.b).join("\n"))}</pre>`, "Delete", "danger")) return;
+    applyB(rel, B => { B.secs = B.secs.filter(s => s.key !== r.b.key); });
+  }
+}
+
+/* ---------------- compare / merge ---------------- */
+function renderMerge(rel, r) {
+  const box = $("#mergeBox");
+  const left = r.st === "pair" ? core(r.a) : xform(core(r.a), r.key);
+  const right = core(r.b);
+  if (r.st === "pair") {
+    box.innerHTML = `<div class="hdr2"><div>SoC [${esc(r.a.header)}]</div><div>SBC [${esc(r.b.header)}] (tunnel equivalent, kept)</div></div>
+      <table class="dtab"><tr><td><pre>${esc(left.join("\n"))}</pre></td><td><pre>${esc(right.join("\n"))}</pre></td></tr></table>`;
+    return;
+  }
+  const items = diffLines(left, right);
+  const result = () => items.flatMap(it => it.eq ? [it.line] : (it.use === "soc" ? it.soc : it.sbc));
+  const draw = () => {
+    let h = `<div class="hdr2"><div>SoC (tunnel rules applied)</div><div>SBC (now)</div></div><table class="dtab">`;
+    items.forEach((it, k) => {
+      if (it.eq) { h += `<tr class="eq"><td class="ln">${it.la}</td><td class="t">${esc(it.line)}</td><td class="ln">${it.lb}</td><td class="t">${esc(it.line)}</td></tr>`; return; }
+      const ws = scan(it.soc, RULES._soc);
+      h += `<tr class="hctl ${it.use}"><td colspan="4">
+        <button data-k="${k}" data-u="sbc" ${it.use === "sbc" ? "disabled" : ""}>Keep SBC</button>
+        <button data-k="${k}" data-u="soc" ${it.use === "soc" ? "disabled" : ""}>Use SoC &rarr;</button>
+        <span style="color:var(--dim)">using: <b>${it.use === "soc" ? "SoC" : "SBC"}</b></span>
+        ${ws.length ? `<span class="warn">&#9888; ${esc(ws.map(w => w.msg).join("; "))}</span>` : ""}</td></tr>`;
+      const n = Math.max(it.soc.length, it.sbc.length);
+      for (let q = 0; q < n; q++) {
+        const a = it.soc[q], b = it.sbc[q];
+        const ca = a == null ? "" : (b == null ? "del" : "chg"), cb = b == null ? "" : (a == null ? "add" : "chg");
+        h += `<tr><td class="ln"></td><td class="t ${ca}">${a == null ? "" : esc(a)}</td><td class="ln"></td><td class="t ${cb}">${b == null ? "" : esc(b)}</td></tr>`;
+      }
+    });
+    h += `</table><p style="margin:10px 0 4px;color:var(--dim);font-size:12px">Result for the SBC (editable):</p>
+      <textarea id="mres">${esc(result().join("\n"))}</textarea>
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px">
+        <button id="mAllSbc">All SBC</button><button id="mAllSoc">All SoC</button>
+        <button id="mClose">Close</button><button class="primary" id="mApply">Apply to SBC copy...</button></div>`;
+    box.innerHTML = h;
+    box.querySelectorAll("button[data-k]").forEach(b => b.onclick = () => { items[+b.dataset.k].use = b.dataset.u; draw(); });
+    $("#mAllSbc").onclick = () => { items.forEach(it => { if (!it.eq) it.use = "sbc"; }); draw(); };
+    $("#mAllSoc").onclick = () => { items.forEach(it => { if (!it.eq) it.use = "soc"; }); draw(); };
+    $("#mClose").onclick = () => { OPEN = null; renderFile(rel); };
+    $("#mApply").onclick = async () => {
+      const lines = $("#mres").value.replace(/\r\n/g, "\n").split("\n");
+      while (lines.length && isBlank(lines[lines.length - 1])) lines.pop();
+      if (!r.top && !lines.some(l => HDR_RE.test(l))) { await alertBox("Missing header", "The result must keep the [section] line."); return; }
+      const ws = scan(lines, RULES._soc);
+      if (!await confirmBox("Apply", `${warnHtml(ws, "Result contains SoC-specific content")}<pre>${esc(lines.join("\n"))}</pre><p>Changes the working copy only: <b>Save to SBC</b> writes the file.</p>`, "Apply", ws.length ? "danger" : "primary")) return;
+      OPEN = null;
+      applyB(rel, B => {
+        if (r.top) { B.pre = [...lines, ""]; return; }
+        const i = B.secs.findIndex(s => s.key === r.b.key);
+        B.secs[i] = blockFrom(lines, tail(B.secs[i]));
+      });
+    };
+  };
+  draw();
+}
+
+/* ---------------- file actions (write to the SBC) ---------------- */
+function unifiedHtml(a, b) {
+  const items = diffLines(a, b);
+  let h = "", ctx = [];
+  const flush = () => { if (ctx.length > 4) h += `<div style="color:var(--dim)">  ...</div>` + ctx.slice(-2).map(l => `<div>  ${esc(l)}</div>`).join(""); else h += ctx.map(l => `<div>  ${esc(l)}</div>`).join(""); ctx = []; };
+  let started = false;
+  for (const it of items) {
+    if (it.eq) { ctx.push(it.line); continue; }
+    if (started) { if (ctx.length > 4) { h += ctx.slice(0, 2).map(l => `<div>  ${esc(l)}</div>`).join(""); ctx = ctx.slice(2); } }
+    flush(); started = true;
+    h += it.soc.map(l => `<div style="background:#3d1f22">- ${esc(l)}</div>`).join("") + it.sbc.map(l => `<div style="background:#1c3324">+ ${esc(l)}</div>`).join("");
+  }
+  if (started) h += ctx.slice(0, 2).map(l => `<div>  ${esc(l)}</div>`).join("");
+  return `<pre style="white-space:pre-wrap">${h || "(no changes)"}</pre>`;
+}
+async function doSave(rel, text) {
+  busy("Saving " + rel + " on the SBC (backup first)...");
+  try {
+    const r = await api("/api/save?path=" + encodeURIComponent(rel), { method: "POST", body: text });
+    if (r.backup && !LISTS.backups.includes(r.backup)) LISTS.backups.push(r.backup);
+    if (!LISTS.sbc.includes(rel)) LISTS.sbc.push(rel);
+    busy();
+    return r;
+  } catch (e) { busy(); await alertBox("Save failed", esc(e.message)); return null; }
+}
+async function saveFile(rel) {
+  const f = FILES[rel];
+  const a = f.orig.replace(/\n$/, "").split("\n"), b = f.work.replace(/\n$/, "").split("\n");
+  const added = diffLines(a, b).flatMap(it => it.eq ? [] : it.sbc);
+  const ws = scan(added, RULES._soc);
+  if (!await confirmBox("Save " + rel + " to the SBC", `${warnHtml(ws, "New lines with SoC-specific content")}Changes (- now on SBC, + new):${unifiedHtml(a, b)}
+     <p>The current SBC file is backed up first. Klipper is <b>not</b> restarted.</p>`, "Save to SBC", ws.length ? "danger" : "primary")) return;
+  const r = await doSave(rel, f.work);
+  if (!r) return;
+  f.orig = f.work; f.dirty = false;
+  renderFiles(); renderFile(rel);
+  await alertBox("Saved", `${esc(rel)} saved on the SBC.${r.backup ? "<br>Backup: " + esc(r.backup) : ""}<br>Restart Klipper when you're done.`);
+}
+async function addFile(rel) {
+  const f = FILES[rel];
+  const text = xformText(f.soc);
+  const ws = scan(text.split("\n"), RULES._soc);
+  const so = socOnlyFile(rel) ? warnHtml([{ n: 1, text: rel, msg: "SoC-only file by rules" }], "SoC-only file") : "";
+  if (!await confirmBox("Add " + rel + " to the SBC", `${so}${warnHtml(ws, "Contains SoC-specific content")}Tunnel rules applied:<pre>${esc(text)}</pre>
+     <p>Note: a new file is used only if a config includes it.</p>`, "Add to SBC", ws.length || so ? "danger" : "primary")) return;
+  const r = await doSave(rel, text);
+  if (!r) return;
+  f.orig = f.work = text; f.dirty = false;
+  renderFiles(); renderFile(rel);
+}
+async function deleteFile(rel) {
+  if (!await confirmBox("Delete " + rel, `Delete <b>${esc(rel)}</b> from the SBC? A backup is made first.`, "Delete", "danger")) return;
+  busy("Deleting...");
+  try {
+    const r = await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
+    if (r.backup) LISTS.backups.push(r.backup);
+    LISTS.sbc = LISTS.sbc.filter(x => x !== rel);
+    delete FILES[rel];
+    busy(); CUR = null; renderFiles();
+    $("#view").innerHTML = `<div class="empty">${esc(rel)} deleted. Backup: ${esc(r.backup || "-")}</div>`;
+  } catch (e) { busy(); alertBox("Delete failed", esc(e.message)); }
+}
+
+/* ---------------- header buttons ---------------- */
+$("#bCheck").onclick = () => loadAll(true);
+$("#optCmt").onchange = e => { OPT.ignoreCmt = e.target.checked; renderFiles(); if (CUR) renderFile(CUR); };
+$("#bRestart").onclick = async () => {
+  let st = "unknown";
+  try { st = (await api("/api/state")).state; } catch (e) {}
+  const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
+  const printing = st === "printing" || st === "paused";
+  if (!await confirmBox("Restart Klipper on the SBC", `Printer state: <b>${esc(st)}</b>.${printing ? "<div class='wl'>&#9888; The printer is printing: the restart is refused.</div>" : ""}
+     ${dirty.length ? `<div class="wl">&#9888; Not saved yet: ${esc(dirty.join(", "))}</div>` : ""}`, "Restart", "danger")) return;
+  try { await api("/api/restart", { method: "POST" }); alertBox("Restart", "Klipper restart requested."); }
+  catch (e) { alertBox("Restart", esc(e.message)); }
+};
+$("#bSettings").onclick = async () => {
+  let s;
+  try { s = await api("/api/settings"); } catch (e) { return alertBox("Error", esc(e.message)); }
+  const html = `<label class="f">SoC repository (owner/repo)</label><input type="text" id="s_repo" value="${esc(s.repo)}">
+    <label class="f">Branch / tag</label><input type="text" id="s_ref" value="${esc(s.ref)}">
+    <label class="f">Config folder in the repository</label><input type="text" id="s_subdir" value="${esc(s.subdir)}">
+    <label class="f">SBC Moonraker URL (empty: the tunnel's, from oc-plugin)</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
+    <label class="f">Moonraker API key (only if required)</label><input type="password" id="s_key" value="${esc(s.apikey)}">
+    <p style="color:var(--dim);font-size:12px">oc-cfg-sync ${esc(s.version)}, curl: ${esc(s.curl || "MISSING")}</p>`;
+  const ok = await modal("Settings", html, [["Cancel", false], ["Save", true, "primary"]], null, async () => {
+    const v = { repo: $("#s_repo").value.trim(), ref: $("#s_ref").value.trim(), subdir: $("#s_subdir").value.trim().replace(/^\/+|\/+$/g, ""),
+                moonraker: $("#s_moon").value.trim(), apikey: $("#s_key").value };
+    try {
+      await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(v).toString() });
+      return true;
+    } catch (err) { await alertBox("Settings", esc(err.message)); return false; }
+  });
+  if (ok) alertBox("Settings", "Saved. Press <b>Check diff</b> to use them.");
+};
+$("#bBackups").onclick = async () => {
+  if (!LISTS) LISTS = await api("/api/list");
+  const groups = {};
+  for (const b of LISTS.backups) { const m = /^oc-cfg-sync-backup\/([^/]+)\/(.+)\.bak$/.exec(b); if (m) (groups[m[1]] = groups[m[1]] || []).push({ path: b, orig: m[2] }); }
+  const keys = Object.keys(groups).sort().reverse();
+  if (!keys.length) return alertBox("Backups", "No backups yet. They are stored on the SBC in config/oc-cfg-sync-backup/.");
+  const html = keys.map(k => `<p><b>${esc(k.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/, "$1-$2-$3 $4:$5:$6"))}</b></p>` +
+    groups[k].map(b => `<div style="margin-left:12px">${esc(b.orig)} <button data-bv="${esc(b.path)}">View</button> <button data-br="${esc(b.path)}" data-bo="${esc(b.orig)}">Restore...</button></div>`).join("")).join("");
+  const onOpen = body => {
+    body.querySelectorAll("[data-bv]").forEach(b => b.onclick = async () => {
+      try { const t = await api("/api/sbc_get?path=" + encodeURIComponent(b.dataset.bv)); alertBox(b.dataset.bv, `<pre>${esc(t)}</pre>`); } catch (e) { alertBox("Error", esc(e.message)); }
+    });
+    body.querySelectorAll("[data-br]").forEach(b => b.onclick = async () => {
+      let t;
+      try { t = await api("/api/sbc_get?path=" + encodeURIComponent(b.dataset.br)); } catch (e) { return alertBox("Error", esc(e.message)); }
+      const rel = b.dataset.bo, cur = FILES[rel] ? FILES[rel].orig : null;
+      if (!await confirmBox("Restore " + rel, `Put this backup back on the SBC as <b>${esc(rel)}</b> (the current file is backed up first).${cur != null ? unifiedHtml(cur.replace(/\n$/, "").split("\n"), t.replace(/\n$/, "").split("\n")) : `<pre>${esc(t)}</pre>`}`, "Restore", "danger")) return;
+      const r = await doSave(rel, t);
+      if (!r) return;
+      if (FILES[rel]) { FILES[rel].orig = FILES[rel].work = t; FILES[rel].dirty = false; }
+      else FILES[rel] = { soc: null, orig: t, work: t, dirty: false };
+      renderFiles(); if (CUR === rel) renderFile(rel);
+      alertBox("Restored", esc(rel) + " restored. Restart Klipper to use it.");
+    });
+  };
+  modal("Backups (on the SBC)", html, [["Close", true]], onOpen);
+};
+
+/* ---------------- start ---------------- */
+(async () => {
+  try { RULES = await api("/api/rules"); prepRules(); }
+  catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
+  await loadAll(false);
+})();
+</script>
+</body>
+</html>
