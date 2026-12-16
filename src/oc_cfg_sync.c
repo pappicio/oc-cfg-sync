@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.1.0"
+#define VERSION     "1.1.4"
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
@@ -46,7 +46,7 @@ static char g_data[512];
 static int g_port = 8791;
 
 static struct {
-    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160];
+    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160], ignore[1024];
 } S;
 
 /* ---- small helpers ------------------------------------------------------------ */
@@ -332,7 +332,7 @@ static void settings_path(char *out, size_t sz) { snprintf(out, sz, "%s/settings
 
 static void load_settings(void)
 {
-    char path[600], line[512];
+    char path[600], line[1200];
     const char *env = getenv("OC_MOONRAKER_URL");
     FILE *f;
     snprintf(S.repo, sizeof S.repo, "FlashForge-C5-Modding-Group/opencreator-fs");
@@ -340,6 +340,7 @@ static void load_settings(void)
     snprintf(S.subdir, sizeof S.subdir, "fs/usr/data/config");
     snprintf(S.moonraker, sizeof S.moonraker, "%s", env && *env ? env : "http://127.0.0.1:7125");
     S.apikey[0] = 0;
+    S.ignore[0] = 0;
     settings_path(path, sizeof path);
     f = fopen(path, "r");
     if (!f)
@@ -363,6 +364,8 @@ static void load_settings(void)
             snprintf(S.moonraker, sizeof S.moonraker, "%s", v);
         else if (!strcmp(line, "apikey"))
             snprintf(S.apikey, sizeof S.apikey, "%s", v);
+        else if (!strcmp(line, "ignore"))
+            snprintf(S.ignore, sizeof S.ignore, "%s", v);
     }
     fclose(f);
 }
@@ -1049,10 +1052,11 @@ static void h_settings(int fd, req_t *r)
 {
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
-        char path[600], v[5][260];
-        const char *keys[5] = { "repo", "ref", "subdir", "moonraker", "apikey" };
+        static char v[6][1024];
+        char path[600];
+        const char *keys[6] = { "repo", "ref", "subdir", "moonraker", "apikey", "ignore" };
         int i;
-        for (i = 0; i < 5; i++) {
+        for (i = 0; i < 6; i++) {
             query_get(r->body, keys[i], v[i], sizeof v[i]);
             if (!valid_setting(v[i])) {
                 respond_err(fd, 400, "invalid characters in settings");
@@ -1066,8 +1070,12 @@ static void h_settings(int fd, req_t *r)
         }
         if (!strcmp(v[4], "********"))   /* unchanged */
             snprintf(v[4], sizeof v[4], "%s", S.apikey);
-        for (i = 0; i < 5; i++)
-            b_fmt(&b, "%s=%s\n", keys[i], v[i]);
+        for (i = 0; i < 6; i++) {
+            b_str(&b, keys[i]);
+            b_str(&b, "=");
+            b_str(&b, v[i]);
+            b_str(&b, "\n");
+        }
         settings_path(path, sizeof path);
         mkdir_p(g_data);
         if (write_file(path, b.s, b.n) < 0) {
@@ -1091,6 +1099,8 @@ static void h_settings(int fd, req_t *r)
     b_json_str(&b, S.moonraker);
     b_str(&b, ",\"apikey\":");
     b_json_str(&b, S.apikey[0] ? "********" : "");
+    b_str(&b, ",\"ignore\":");
+    b_json_str(&b, S.ignore);
     b_fmt(&b, ",\"version\":\"%s\",\"curl\":", VERSION);
     b_json_str(&b, g_curl ? g_curl : "");
     b_str(&b, "}");

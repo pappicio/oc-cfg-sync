@@ -33,7 +33,7 @@ Needs Entware `curl` (HTTPS to GitHub): the installer adds it with `opkg` if mis
 | ◯ | SoC-only / SBC-only by rules | Add / Delete with a warning |
 | 🔴 | different | Compare, Replace |
 
-- **Compare** (or double-click a section/macro): SoC on the left (tunnel rules applied), SBC on the right, lines aligned like Beyond Compare. Select lines with click / Ctrl+click / Shift+click, right-click on the SoC side: **Copy to SBC** (only that direction; on the SBC side right-click deletes or inserts lines). Both sides are editable line by line (Enter = new line, paste of several lines works); Undo, Realign, then **Apply to SBC copy**.
+- **Compare** (or double-click a section/macro): SoC on the left (tunnel rules applied), SBC on the right, lines aligned like Beyond Compare. Select lines with click, drag, Ctrl+click or Shift+click, right-click on the SoC side: **Copy to SBC** (only that direction; on the SBC side right-click deletes or inserts lines). Double-click a line to edit it (Enter = new line, Esc = done, paste of several lines works); Undo, Realign, then **Apply to SBC copy**.
 - ⚠ warnings when what you copy contains SoC-only things (`/usr/data`, `/opt/bin`, `/dev/ttyS*`, `cmd_pwm`, ...) or when you delete SBC-only things (`creator5_remote_beeper`, `temperature_sensor host_pi`, ...).
 - All edits go to a working copy; **Save to SBC** shows the full change and writes the file through Moonraker. The `SAVE_CONFIG` block of the SBC is never touched.
 - **Backups**: before every write or delete the SBC file is copied to `config/oc-cfg-sync-backup/<date>/<file>.bak` on the SBC; the Backups button shows them, with View and Restore.
@@ -47,7 +47,7 @@ The daemon (`src/oc_cfg_sync.c`, static C) only moves files; parsing, rules and 
 
 ## Settings
 
-Settings button: SoC repository, branch, folder, SBC Moonraker URL (default: the tunnel's, `OC_MOONRAKER_URL` from oc-plugin; set it if the printer is not tunneled), Moonraker API key if required. Saved in the plugin data folder.
+Settings button: text size (this browser), files/folders to ignore (one pattern per line, `*` any name, `**` any folders; hidden `.folders` like `.opencreator-updater/` are always ignored), SoC repository, branch, folder, SBC Moonraker URL (default: the tunnel's, `OC_MOONRAKER_URL` from oc-plugin; set it if the printer is not tunneled), Moonraker API key if required. Saved in the plugin data folder.
 
 ## Build
 
