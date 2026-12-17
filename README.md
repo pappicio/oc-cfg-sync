@@ -99,6 +99,20 @@ The header shows the versions of the daemon and of the page (`v1.3.0 / ui 1.3.0`
 
 ---
 
+## Tunneled or SoC: what is compared
+
+The plugin decides by itself at every **Check diff**, with the same test oc-plugin uses: the tunnel script
+`/usr/data/opencreator/tunneled/tunneled.sh` **executable** means the printer is in tunneled mode.
+
+| mode | compared with the repo | through | rules |
+| --- | --- | --- | --- |
+| **Tunneled** (badge "Tunneled: compares with the SBC") | the SBC's Klipper config | the SBC's Moonraker (Settings) | tunnel rules from `rules.json`: paths, MCU serials, remote beeper, SoC-only / SBC-only sections |
+| **SoC** (badge "SoC: compares with the Creator") | the Creator's own config (`/usr/data/opencreator/klipper/config/`) | the Creator's Moonraker (127.0.0.1:7125) | none: same paths, same MCUs, local beeper, so files are compared 1:1 (ignored files still apply) |
+
+Everything else is the same in both modes: compare view, editing, my-printer.cfg, saving with backups, config
+check, restart. In SoC mode the page says *Creator* where it says *SBC* in tunneled mode. Switching mode on the
+printer needs no restart of the plugin: the next **Check diff** follows it.
+
 ## Quick start
 
 1. Open the page and press **Check diff**.
@@ -437,6 +451,7 @@ Ignored files are left out of the list, the compare and every action.
 | `plugins/**` | Links made by oc-plugin on the SBC. |
 | `printer-*.cfg` | Klipper's automatic `SAVE_CONFIG` backups (`printer-20261216_120000.cfg`). |
 | `*variables.cfg` | `save_variables` data files. |
+| `backup/**`, `backups/**` | Backup folders made by other tools. |
 
 Pattern syntax: `*` any name (one folder level), `**` any number of folders, `?` one character. Examples: `ace/*`, `printer.dryer.cfg`, `KAMP_LiTE/**`. Only `.cfg` files are ever compared (`moonraker.conf` and similar are not).
 

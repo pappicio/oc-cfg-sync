@@ -98,15 +98,19 @@ label.f{display:block;margin:8px 0 2px;color:var(--dim);font-size:calc(12px + va
 input[type=text],input[type=password]{width:100%;background:#101216;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:30;font-size:calc(16px + var(--fd))}
 .empty{color:var(--dim);padding:40px;text-align:center}
+.mode{font-size:calc(11px + var(--fd));font-weight:600;padding:2px 8px;border-radius:9px;margin-left:8px;vertical-align:middle;border:1px solid var(--line)}
+.mode.tunneled{background:#1d3557;color:#9cc7ff;border-color:#2c4f80}
+.mode.soc{background:#3d2b12;color:#ffc46b;border-color:#6b4a1c}
 .pill{font-size:calc(11px + var(--fd));padding:1px 6px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);margin-left:4px}
 </style>
 </head>
 <body>
 <header>
-  <h1>OC Config Sync <span id="ver" style="font-size:calc(11px + var(--fd));color:var(--dim)"></span></h1>
-  <button class="primary" id="bCheck">Check diff</button>
+  <h1>OC Config Sync <span id="ver" style="font-size:calc(11px + var(--fd));color:var(--dim)"></span>
+    <span id="mode" class="mode" title="Decided by the tunnel marker (tunneled.sh executable = tunneled)"></span></h1>
   <label style="font-size:calc(12px + var(--fd));color:var(--dim)"><input type="checkbox" id="optCmt" checked> comments don't count as differences</label>
   <div class="info" id="info">SoC (GitHub) &rarr; SBC (Moonraker)</div>
+  <button class="primary" id="bCheck">Check diff</button>
   <button id="bCheckCfg">Check config</button>
   <button id="bBackups">Backups</button>
   <button id="bRestart">Restart Klipper</button>
@@ -225,6 +229,41 @@ function blockFrom(lines, keepTail) {
   const m = HDR_RE.exec(rest[0] || "");
   return { header: m ? m[1].trim() : "?", key: m ? normKey(m[1]) : "?", lead, lines: [...rest, ...(keepTail || [""])] };
 }
+
+/* ---------------- mode: tunneled (repo -> SBC, tunnel rules) or SoC (repo -> the Creator's own config, 1:1) ---------------- */
+let MODE = "tunneled", RULES_ALL = null;
+function applyMode(m) {
+  MODE = m === "soc" ? "soc" : "tunneled";
+  if (!RULES_ALL) RULES_ALL = RULES;
+  // SoC mode: same paths, same MCUs, local beeper: nothing to translate, no SoC-only / SBC-only sections
+  RULES = MODE === "soc" ? { ignore_files: RULES_ALL.ignore_files || [] } : RULES_ALL;
+  prepRules();
+  const b = $("#mode");
+  b.className = "mode " + MODE;
+  b.textContent = MODE === "soc" ? "SoC: compares with the Creator" : "Tunneled: compares with the SBC";
+  relabel(document.body);
+}
+/* in SoC mode the page speaks of the Creator instead of the SBC, and of the repo instead of the SoC;
+   config text (pre, compare table, editor, file names) is never touched */
+const KEEP = "pre, textarea, input, table.bct, .name, code, #mode, .keep";
+function relabelText(t) {
+  return t.replace(/\s*\(tunnel rules applied[^)]*\)/g, "").replace(/Tunnel rules applied:/g, "As in the repo:")
+    .replace(/\(tunnel equivalent, kept\)/g, "").replace(/tunnel rules/g, "rules")
+    .replace(/\bSBC\b/g, "Creator").replace(/\bSoC\b/g, "Repo");
+}
+function relabel(root) {
+  if (MODE !== "soc" || !root) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const todo = [];
+  for (let n = w.nextNode(); n; n = w.nextNode())
+    if (/SBC|SoC|tunnel/.test(n.nodeValue) && !(n.parentElement && n.parentElement.closest(KEEP))) todo.push(n);
+  for (const n of todo) { const v = relabelText(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
+  root.querySelectorAll && root.querySelectorAll("[title]").forEach(e => {
+    if (!e.closest(KEEP) && /SBC|SoC/.test(e.title)) e.title = relabelText(e.title);
+  });
+}
+new MutationObserver(ms => { if (MODE === "soc") for (const m of ms) for (const n of m.addedNodes) relabel(n.nodeType === 1 ? n : n.parentElement); })
+  .observe(document.body, { childList: true, subtree: true });
 
 /* ---------------- rules ---------------- */
 let PATHS = [];
@@ -374,6 +413,7 @@ async function loadAll(fetchFirst, noAsk) {
   try {
     if (fetchFirst) { busy("Downloading SoC config from GitHub and SBC config from Moonraker..."); LISTS = await api("/api/fetch", { method: "POST" }); }
     else LISTS = await api("/api/list");
+    if (LISTS.mode && LISTS.mode !== MODE) applyMode(LISTS.mode);
     $("#info").innerHTML = `SoC: <b>${esc(LISTS.source)}</b> &rarr; SBC: <b>${esc(LISTS.moonraker)}</b>`;
     if (LISTS.error) await alertBox("Problems", `<pre>${esc(LISTS.error)}</pre>`);
     const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].filter(r => !ignored(r))
@@ -1482,7 +1522,7 @@ $("#bSettings").onclick = async () => {
     <label class="f">SoC repository (owner/repo)</label><input type="text" id="s_repo" value="${esc(s.repo)}">
     <label class="f">Branch / tag</label><input type="text" id="s_ref" value="${esc(s.ref)}">
     <label class="f">Config folder in the repository</label><input type="text" id="s_subdir" value="${esc(s.subdir)}">
-    <label class="f">SBC Moonraker URL (empty: the tunnel's, from oc-plugin)</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
+    <label class="f keep">SBC Moonraker URL, tunneled mode (empty: the tunnel's, from oc-plugin). In SoC mode the Creator's own Moonraker is used.</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
     <label class="f">Moonraker API key (only if required)</label><input type="password" id="s_key" value="${esc(s.apikey)}">
     <label class="f">Override file on the SBC (your own settings, included last in printer.cfg)</label><input type="text" id="s_ovr" value="${esc(OVR())}">
     <label class="f">Files / folders to ignore, one per line (* = any name, ** = any folders; hidden .folders are always ignored)</label>
@@ -1540,8 +1580,8 @@ $("#bBackups").onclick = async () => {
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.3.0"; } catch (e) {}
-  try { RULES = await api("/api/rules"); prepRules(); }
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.0"; } catch (e) {}
+  try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);
 })();

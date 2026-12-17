@@ -57,12 +57,26 @@ trap cleanup EXIT
 PIDS=""
 ( cd api && exec python3 -m http.server $PORT_API >/dev/null 2>&1 ) & PIDS="$PIDS $!"
 python3 -W ignore "$T/fake_moonraker.py" "$W/sbcroot" $PORT_MR > "$W/moonraker.log" 2>&1 & PIDS="$PIDS $!"
+# SoC mode target: the Creator's own config (here: the repo config with a few local changes)
+PORT_SOC=17126
+cp -a fs/fs/usr/data/config socroot
+python3 - socroot/printer.cfg <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write("[gcode_macro LOCAL_ON_CREATOR]\ngcode:\n    M117 local\n\n" + s)
+PY
+printf '[gcode_macro MY_SOC_ONLY]\ngcode:\n    M117 hi\n' > socroot/my-soc.cfg
+python3 -W ignore "$T/fake_moonraker.py" "$W/socroot" $PORT_SOC > "$W/moonraker-soc.log" 2>&1 & PIDS="$PIDS $!"
+# the tunnel marker: executable = tunneled (as oc-plugin decides)
+printf '#!/bin/sh\n' > "$W/tunneled.sh" && chmod 755 "$W/tunneled.sh"
 mkdir -p "$W/data"
 OC_GITHUB_API=http://127.0.0.1:$PORT_API OC_MOONRAKER_URL=http://127.0.0.1:$PORT_MR OC_PLUGIN_DATA="$W/data" \
+OC_CFG_TUNNEL_MARK="$W/tunneled.sh" OC_CFG_SOC_MOONRAKER=http://127.0.0.1:$PORT_SOC \
     "$W/oc-cfg-sync" --dir "$P" --port $PORT_UI > "$W/daemon.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1
 
 echo ">>> tests"
 python3 "$T/test_api.py" "http://127.0.0.1:$PORT_UI" "$W/sbcroot"
 python3 "$T/test_ui.py" "http://127.0.0.1:$PORT_UI" "$W"
+python3 "$T/test_soc.py" "http://127.0.0.1:$PORT_UI" "$W"
 echo ">>> ALL TESTS PASSED"

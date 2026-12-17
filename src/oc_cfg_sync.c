@@ -13,6 +13,10 @@
  * Settings: $OC_PLUGIN_DATA/settings.conf (key=value): repo, ref, subdir, moonraker, apikey.
  * Moonraker defaults to $OC_MOONRAKER_URL (the SBC's Moonraker on a tunneled printer).
  *
+ * Target: decided at every check by the tunnel marker, like oc-plugin does (tunneled.sh executable =
+ * tunneled). Tunneled: the SBC's config, through its Moonraker (setting "moonraker"). SoC: the Creator's own
+ * config, through its local Moonraker (127.0.0.1:7125); the page then compares 1:1, without tunnel rules.
+ *
  * This file may be distributed under the terms of the GNU GPLv3 license.
  */
 #define _GNU_SOURCE
@@ -32,7 +36,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.3.0"
+#define VERSION     "1.4.0"
+#define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
+#define SOC_MOON    "http://127.0.0.1:7125"
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
@@ -316,10 +322,25 @@ static int curl_req(int method, const char *url, const char *outfile, const char
     return atoi(code);
 }
 
+/* tunneled when the tunnel script is executable (same test as oc-plugin) */
+static int is_tunneled(void)
+{
+    const char *m = getenv("OC_CFG_TUNNEL_MARK");   /* tests */
+    return access(m && *m ? m : TUNNEL_MARK, X_OK) == 0;
+}
+
+/* the Moonraker whose config is compared: the SBC's when tunneled, the Creator's own in SoC mode */
+static const char *target_moonraker(void)
+{
+    const char *soc = getenv("OC_CFG_SOC_MOONRAKER");   /* tests */
+    if (is_tunneled()) return S.moonraker;
+    return soc && *soc ? soc : SOC_MOON;
+}
+
 static void moonraker_url(char *out, size_t sz, const char *path)
 {
     size_t n;
-    snprintf(out, sz, "%s", S.moonraker);
+    snprintf(out, sz, "%s", target_moonraker());
     n = strlen(out);
     while (n && out[n - 1] == '/')
         out[--n] = 0;
@@ -579,7 +600,7 @@ static void fetch_sbc(buf_t *err, list_t *sbc, list_t *backups)
     moonraker_url(url, sizeof url, "/server/files/list?root=config");
     code = curl_req(M_GET, url, TMP "/sbclist.json", NULL, 1, 20);
     if (code != 200) {
-        b_fmt(err, "%sMoonraker %s: file list failed (HTTP %d%s)", err->n ? "; " : "", S.moonraker, code,
+        b_fmt(err, "%sMoonraker %s: file list failed (HTTP %d%s)", err->n ? "; " : "", target_moonraker(), code,
               code == 401 ? ", set the API key" : code == 0 ? ", not reachable" : "");
         return;
     }
@@ -591,7 +612,6 @@ static void fetch_sbc(buf_t *err, list_t *sbc, list_t *backups)
     free(json);
     rm_rf(TMP "/sbc.new");
     for (i = 0; i < found.n; i++) {
-        snprintf(url, sizeof url, "%s", S.moonraker);
         moonraker_url(url, sizeof url, "/server/files/config/");
         strncat(url, found.items[i], sizeof url - strlen(url) - 1);
         snprintf(out, sizeof out, TMP "/sbc.new/%s", found.items[i]);
@@ -611,7 +631,7 @@ static void fetch_sbc(buf_t *err, list_t *sbc, list_t *backups)
         list_free(backups);
         *backups = bak;
         save_list("backups.txt", backups);
-        logmsg("SBC: %d files from %s", ok, S.moonraker);
+        logmsg("%s: %d files from %s", is_tunneled() ? "SBC" : "Creator", ok, target_moonraker());
     } else {
         rm_rf(TMP "/sbc.new");
         list_free(&found);
@@ -844,8 +864,8 @@ static void reply_lists(int fd, buf_t *err)
         b_json_str(&b, src);
     }
     b_str(&b, ",\"moonraker\":");
-    b_json_str(&b, S.moonraker);
-    b_str(&b, ",");
+    b_json_str(&b, target_moonraker());
+    b_fmt(&b, ",\"mode\":\"%s\",", is_tunneled() ? "tunneled" : "soc");
     json_list(&b, "soc", &L_soc);
     b_str(&b, ",");
     json_list(&b, "sbc", &L_sbc);
@@ -1135,6 +1155,8 @@ static void h_settings(int fd, req_t *r)
     b_json_str(&b, S.ignore);
     b_str(&b, ",\"override\":");
     b_json_str(&b, S.override);
+    b_fmt(&b, ",\"mode\":\"%s\",\"target\":", is_tunneled() ? "tunneled" : "soc");
+    b_json_str(&b, target_moonraker());
     b_fmt(&b, ",\"version\":\"%s\",\"curl\":", VERSION);
     b_json_str(&b, g_curl ? g_curl : "");
     b_str(&b, "}");
