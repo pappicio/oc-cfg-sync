@@ -1672,7 +1672,7 @@ $("#bSaveAll").onclick = saveAll;
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.0"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.1"; } catch (e) {}
   try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);
