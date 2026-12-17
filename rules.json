@@ -27,19 +27,19 @@
     ],
     [
       "/usr/data/opencreator/klipper/config",
-      "~/printer_data/config"
+      "$HOME/printer_data/config"
     ],
     [
       "/usr/data/firmwareRes/config",
-      "~/printer_data/config/firmwareRes"
+      "$HOME/printer_data/config/firmwareRes"
     ],
     [
       "/usr/data/gcodes",
-      "~/printer_data/gcodes"
+      "$HOME/printer_data/gcodes"
     ],
     [
       "/usr/data/power_loss_recovery.json",
-      "~/printer_data/power_loss_recovery.json"
+      "$HOME/printer_data/power_loss_recovery.json"
     ]
   ],
   "serial_map": {

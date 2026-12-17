@@ -270,7 +270,7 @@ new MutationObserver(ms => { if (MODE === "soc") for (const m of ms) for (const 
 let PATHS = [];
 // Creator path = SBC path pairs: from Settings if set there, else the rules' defaults
 const defaultPaths = () => (RULES_ALL || RULES).path_map || [];
-const pathList = () => SETTINGS.paths ? SETTINGS.paths.split(",").map(x => x.split("=")).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
+const pathList = () => SETTINGS.paths ? SETTINGS.paths.replace(/~\//g, "$HOME/").split(",").map(x => x.split("=")).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
 function applyPaths() { PATHS = MODE === "soc" ? [] : pathList().slice().sort((a, b) => b[0].length - a[0].length); }
 function prepRules() {
   applyPaths();
@@ -1610,6 +1610,8 @@ $("#bSettings").onclick = async () => {
     const pl = $("#s_paths").value.split("\n").map(x => x.trim()).filter(Boolean);
     const badP = pl.find(x => !/^[^=\s]+=[^=\s]+$/.test(x) || /[,"'`\\]/.test(x));
     if (badP) { await alertBox("Settings", `Path pairs: one <b>creator=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
+    const tilde = pl.find(x => x.includes("~"));
+    if (tilde) { await alertBox("Settings", `Path pairs: use <b>$HOME</b>, not ~:<pre>${esc(tilde)}</pre>`); return false; }
     v.paths = pl.join(",") === defaultPaths().map(x => x[0] + "=" + x[1]).join(",") ? "" : pl.join(",");
     try {
       await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(v).toString() });
