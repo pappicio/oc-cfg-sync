@@ -1672,11 +1672,54 @@ $("#bSaveAll").onclick = saveAll;
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.1"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.2"; } catch (e) {}
   try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);
+  watch();
 })();
+
+/* ---------------- watch ----------------
+ * Every 30 s: is the daemon still the same, in the same mode, on the same Moonraker?
+ * A miss or a change is checked again after 10 s and 10 s more; if it holds three times, the page
+ * starts over like F5 (after a switch SoC <-> tunneled, or a printer restart). While the Creator
+ * doesn't answer, it waits and reloads as soon as it is back. */
+const WATCH_MS = +new URLSearchParams(location.search).get("watch") || 30000;
+const sig = s => s && [s.mode, s.target, s.started].join("|");
+async function probe() {
+  try {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 5000);
+    const r = await fetch("/api/settings", { signal: c.signal, cache: "no-store" });
+    clearTimeout(t);
+    return r.ok ? await r.json() : null;
+  } catch (e) { return null; }
+}
+function watch() {
+  const base = sig(SETTINGS);
+  let misses = 0;
+  const tick = async () => {
+    const s = await probe();
+    if (s && sig(s) === base) { misses = 0; return setTimeout(tick, WATCH_MS); }
+    if (++misses < 3) return setTimeout(tick, WATCH_MS / 3);
+    await restart(s);
+  };
+  setTimeout(tick, WATCH_MS);
+}
+async function restart(s) {
+  // still nothing: wait for the Creator to come back
+  while (!s) {
+    busy("The Creator does not answer (restarting?): waiting, the page reloads by itself...");
+    await new Promise(r => setTimeout(r, WATCH_MS / 6));
+    s = await probe();
+  }
+  const why = s.mode !== SETTINGS.mode ? (s.mode === "soc" ? "Now in SoC mode." : "Now in tunneled mode.")
+            : s.target !== SETTINGS.target ? "Moonraker changed." : "OC Config Sync restarted.";
+  if (Object.values(FILES).some(f => f.dirty)) {
+    busy();
+    await modal("Reload", `<p>${why}</p><p>Files with unsaved changes are lost on reload: they were made for the old target.</p>`, [["Reload", true, "primary"]]);
+  }
+  location.reload();
+}
 </script>
 </body>
 </html>

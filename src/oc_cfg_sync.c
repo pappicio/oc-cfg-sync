@@ -36,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.4.1"
+#define VERSION     "1.4.2"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
 #define TMP         "/tmp/oc-cfg-sync"
@@ -47,6 +47,7 @@
 
 static const char *CURL_CANDIDATES[] = { "/opt/bin/curl", "/usr/bin/curl", "/bin/curl", NULL };
 static const char *g_curl;
+static long g_started;   /* the page reloads when this changes (daemon or printer restarted) */
 static char g_dir[512] = ".";
 static char g_data[512];
 static int g_port = 8791;
@@ -1162,7 +1163,7 @@ static void h_settings(int fd, req_t *r)
     b_json_str(&b, S.paths);
     b_fmt(&b, ",\"mode\":\"%s\",\"target\":", is_tunneled() ? "tunneled" : "soc");
     b_json_str(&b, target_moonraker());
-    b_fmt(&b, ",\"version\":\"%s\",\"curl\":", VERSION);
+    b_fmt(&b, ",\"started\":%ld,\"version\":\"%s\",\"curl\":", g_started, VERSION);
     b_json_str(&b, g_curl ? g_curl : "");
     b_str(&b, "}");
     respond_json(fd, 200, &b);
@@ -1240,6 +1241,7 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 
 int main(int argc, char **argv)
 {
+    g_started = (long)time(NULL) ^ (long)getpid();
     struct sockaddr_in addr;
     struct sigaction sa;
     const char *env;

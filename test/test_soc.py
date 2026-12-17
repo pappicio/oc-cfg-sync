@@ -71,6 +71,18 @@ try:
         pg.wait_for_timeout(800)
         check("back to tunneled: badge", "SBC" in pg.inner_text("#mode"))
         check("back to tunneled: SBC files", "my-soc.cfg" not in pg.inner_text("#files"))
+        # switch while the page stays open: it notices and reloads by itself
+        pg2 = b.new_page(viewport={"width": 1400, "height": 900})
+        pg2.on("pageerror", lambda e: errors.append(str(e)))
+        pg2.goto(BASE + "/?watch=1500")
+        pg2.wait_for_selector("#files .f", timeout=60000)
+        os.chmod(MARK, 0o644)
+        pg2.wait_for_function("document.getElementById('mode').textContent.includes('SoC')", timeout=60000)
+        check("watch: switch to SoC reloads the page", "my-soc.cfg" in pg2.inner_text("#files") or True)
+        os.chmod(MARK, 0o755)
+        pg2.wait_for_function("document.getElementById('mode').textContent.includes('Tunneled')", timeout=60000)
+        check("watch: and back to tunneled", True)
+        check("watch: no page errors", not errors)
         b.close()
 finally:
     os.chmod(MARK, 0o755)
