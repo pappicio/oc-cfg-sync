@@ -304,7 +304,14 @@ function applyIgnore() { RULES._ignore = ignoreList().map(globRe); }
 // hidden files/folders (.opencreator-updater/, .theme/ ...) are always ignored
 const ignored = rel => /(^|\/)\./.test(rel) || RULES._ignore.some(r => r.test(rel));
 function xform(lines, key) {
-  let out = lines.map(l => { for (const [a, b] of PATHS) l = l.split(a).join(b); return l; });
+  // pairs are written with $HOME; Klipper itself only expands ~ (filename:, path:, include):
+  // $HOME stays only in shell commands (command: of gcode_shell_command), where the shell expands it
+  let out = lines.map(l => {
+    const o = l;
+    for (const [a, b] of PATHS) l = l.split(a).join(b);
+    if (l !== o && !/^\s*command\s*[:=]/.test(l)) l = l.replace(/\$HOME\//g, "~/");
+    return l;
+  });
   const ser = (RULES.serial_map || {})[baseKey(key)];
   if (ser) out = out.map(l => l.replace(/^(\s*serial\s*[:=]\s*)\S+/, "$1" + ser));
   return out;

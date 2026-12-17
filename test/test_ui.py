@@ -51,6 +51,8 @@ async def main():
         check("added pair saved", "/usr/data/opencreator/startup=$HOME/oc-startup" in st)
         tr = await pg.evaluate("xform(['command: /usr/data/opencreator/startup/x.sh /usr/data/opencreator/klipper/klippy-env/bin/python'],'')[0]")
         check("pairs translate", tr == "command: $HOME/oc-startup/x.sh $HOME/klippy-env/bin/python")
+        tr2 = await pg.evaluate("xform(['filename: /usr/data/opencreator/klipper/config/v.cfg'],'')[0]")
+        check("config paths get ~ (Klipper does not expand $HOME)", tr2 == "filename: ~/printer_data/config/v.cfg")
         check("untranslated line not copyable", await pg.evaluate("untrans('command: /usr/data/other/x.sh') && !untrans('#command: /usr/data/x')"))
         await pg.click("#bSettings"); await pg.wait_for_selector("#s_paths")
         await pg.fill("#s_paths", "/usr/data/x=~/x"); await pg.click(".modal-bg .mf button.primary")
