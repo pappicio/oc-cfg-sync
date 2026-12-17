@@ -321,6 +321,15 @@ Klipper is **not** restarted: use **Restart Klipper** when all files are done.
 
 ---
 
+### Path pairs (tunneled)
+
+**Settings → Creator path = SBC path** lists the pairs used to rewrite Creator paths for the SBC, one
+`creator=sbc` per line. Defaults (from `rules.json`): klippy-env, klipper, moonraker, moonraker-env,
+moonraker-timelapse, the OpenCreator Moonraker scripts, config, gcodes. Add your own pairs there; **Restore
+defaults** goes back to the rules. A line that still holds `/usr/data` or `/usr/prog` after the pairs has no SBC
+equivalent: it is not copied (struck through on the SoC side, commented out when a whole section or file is
+added): set it by hand on the SBC side.
+
 ### Save all
 
 While files have unsaved changes the header shows **Save all (N)**: it saves them one after the other, each with

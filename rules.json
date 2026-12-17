@@ -1,10 +1,46 @@
 {
   "_doc": "oc-cfg-sync rules: how SoC config (opencreator-fs) maps to the SBC (tunneled). Copy to the plugin data folder (OC_PLUGIN_DATA/rules.json) to customize: that copy wins and survives updates.",
   "path_map": [
-    ["/usr/data/opencreator/klipper/config", "~/printer_data/config"],
-    ["/usr/data/firmwareRes/config", "~/printer_data/config/firmwareRes"],
-    ["/usr/data/gcodes", "~/printer_data/gcodes"],
-    ["/usr/data/power_loss_recovery.json", "~/printer_data/power_loss_recovery.json"]
+    [
+      "/usr/data/opencreator/klipper/klippy-env",
+      "$HOME/klippy-env"
+    ],
+    [
+      "/usr/data/opencreator/klipper/klipper",
+      "$HOME/klipper"
+    ],
+    [
+      "/usr/prog/moonraker/moonraker-env",
+      "$HOME/moonraker-env"
+    ],
+    [
+      "/usr/prog/moonraker/moonraker",
+      "$HOME/moonraker"
+    ],
+    [
+      "/usr/data/opencreator/moonraker-timelapse",
+      "$HOME/moonraker-timelapse"
+    ],
+    [
+      "/usr/data/opencreator/moonraker/",
+      "$HOME/moonraker/moonraker/components/"
+    ],
+    [
+      "/usr/data/opencreator/klipper/config",
+      "~/printer_data/config"
+    ],
+    [
+      "/usr/data/firmwareRes/config",
+      "~/printer_data/config/firmwareRes"
+    ],
+    [
+      "/usr/data/gcodes",
+      "~/printer_data/gcodes"
+    ],
+    [
+      "/usr/data/power_loss_recovery.json",
+      "~/printer_data/power_loss_recovery.json"
+    ]
   ],
   "serial_map": {
     "mcu": "/dev/ttyGS0",
@@ -15,24 +51,80 @@
   "section_pairs": {
     "creator5_beeper": "creator5_remote_beeper"
   },
-  "soc_only_sections": ["creator5_beeper", "danger_options", "c5_mcu_flash"],
-  "sbc_only_sections": ["creator5_remote_beeper", "temperature_sensor host_pi", "include plugins/*.cfg"],
-  "ignore_files": ["grumpyscreen.cfg", "plugins/**", "printer-*.cfg", "*variables.cfg", "backup/**", "backups/**"],
-  "soc_only_files": ["ace/*", "grumpyscreen.cfg", "printer.dryer.cfg"],
+  "soc_only_sections": [
+    "creator5_beeper",
+    "danger_options",
+    "c5_mcu_flash"
+  ],
+  "sbc_only_sections": [
+    "creator5_remote_beeper",
+    "temperature_sensor host_pi",
+    "include plugins/*.cfg"
+  ],
+  "ignore_files": [
+    "grumpyscreen.cfg",
+    "plugins/**",
+    "printer-*.cfg",
+    "*variables.cfg",
+    "backup/**",
+    "backups/**"
+  ],
+  "soc_only_files": [
+    "ace/*",
+    "grumpyscreen.cfg",
+    "printer.dryer.cfg"
+  ],
   "soc_patterns": [
-    {"re": "/usr/data/", "msg": "SoC path /usr/data"},
-    {"re": "/usr/prog/", "msg": "SoC firmware path /usr/prog"},
-    {"re": "/opt/(bin|sbin|lib)/", "msg": "Entware path (Creator only)"},
-    {"re": "/dev/ttyS[0-9]", "msg": "SoC serial port (SBC uses /dev/ttyGS*)"},
-    {"re": "cmd_pwm", "msg": "SoC buzzer binary (SBC uses creator5_remote_beeper)"},
-    {"re": "klippy-env/bin/python /usr/", "msg": "SoC Python path"}
+    {
+      "re": "/usr/data/",
+      "msg": "SoC path /usr/data"
+    },
+    {
+      "re": "/usr/prog/",
+      "msg": "SoC firmware path /usr/prog"
+    },
+    {
+      "re": "/opt/(bin|sbin|lib)/",
+      "msg": "Entware path (Creator only)"
+    },
+    {
+      "re": "/dev/ttyS[0-9]",
+      "msg": "SoC serial port (SBC uses /dev/ttyGS*)"
+    },
+    {
+      "re": "cmd_pwm",
+      "msg": "SoC buzzer binary (SBC uses creator5_remote_beeper)"
+    },
+    {
+      "re": "klippy-env/bin/python /usr/",
+      "msg": "SoC Python path"
+    }
   ],
   "sbc_patterns": [
-    {"re": "~/printer_data", "msg": "SBC path ~/printer_data"},
-    {"re": "\\$HOME", "msg": "SBC $HOME path"},
-    {"re": "/home/", "msg": "SBC home path"},
-    {"re": "/dev/ttyGS[0-9]", "msg": "tunnel serial port (SBC only)"},
-    {"re": "temperature_host", "msg": "SBC host temperature sensor"},
-    {"re": "creator5_remote_beeper", "msg": "tunnel beeper (SBC only)"}
-  ]
+    {
+      "re": "~/printer_data",
+      "msg": "SBC path ~/printer_data"
+    },
+    {
+      "re": "\\$HOME",
+      "msg": "SBC $HOME path"
+    },
+    {
+      "re": "/home/",
+      "msg": "SBC home path"
+    },
+    {
+      "re": "/dev/ttyGS[0-9]",
+      "msg": "tunnel serial port (SBC only)"
+    },
+    {
+      "re": "temperature_host",
+      "msg": "SBC host temperature sensor"
+    },
+    {
+      "re": "creator5_remote_beeper",
+      "msg": "tunnel beeper (SBC only)"
+    }
+  ],
+  "_doc_untranslated": "In tunneled mode, a line that still has a /usr/data or /usr/prog path after path_map is not copied to the SBC: set it by hand on the SBC side."
 }

@@ -61,7 +61,7 @@ table{border-collapse:collapse;width:100%}
 .bct td.c:focus{box-shadow:inset 0 0 0 1px var(--accent)}
 .bct td.mid{width:6px;padding:0;background:var(--line)}
 .bct tr.chg td.c.l{background:#3d1f22} .bct tr.chg td.c.r{background:#1c3324}
-.bct tr.lonly td.c.l{background:#3a3218} .bct tr.ronly td.c.r{background:#1d2b3d}
+.bct td.c.l.nocp{text-decoration:line-through wavy #d29922;color:#d29922} .bct tr.lonly td.c.l{background:#3a3218} .bct tr.ronly td.c.r{background:#1d2b3d}
 .bct td.gap{background:repeating-linear-gradient(45deg,#1b1d23,#1b1d23 4px,#22252c 4px,#22252c 8px);cursor:default}
 .bct td.sel{box-shadow:inset 3px 0 0 var(--accent);background-color:#2d3a55 !important}
 .bct td.ln.sel{background:#2d3a55;color:#fff}
@@ -268,8 +268,12 @@ new MutationObserver(ms => { if (MODE === "soc") for (const m of ms) for (const 
 
 /* ---------------- rules ---------------- */
 let PATHS = [];
+// Creator path = SBC path pairs: from Settings if set there, else the rules' defaults
+const defaultPaths = () => (RULES_ALL || RULES).path_map || [];
+const pathList = () => SETTINGS.paths ? SETTINGS.paths.split(",").map(x => x.split("=")).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
+function applyPaths() { PATHS = MODE === "soc" ? [] : pathList().slice().sort((a, b) => b[0].length - a[0].length); }
 function prepRules() {
-  PATHS = (RULES.path_map || []).slice().sort((a, b) => b[0].length - a[0].length);
+  applyPaths();
   RULES._soc = (RULES.soc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
   RULES._sbc = (RULES.sbc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
   RULES._files = (RULES.soc_only_files || []).map(globRe);
@@ -305,6 +309,11 @@ function xform(lines, key) {
   if (ser) out = out.map(l => l.replace(/^(\s*serial\s*[:=]\s*)\S+/, "$1" + ser));
   return out;
 }
+// tunneled: a line still holding a Creator path after the rules has no SBC equivalent: not copied
+const SOCPATH = /(^|[\s"'=:,(])\/usr\/(data|prog)\//;
+const untrans = l => MODE !== "soc" && l != null && !isCmt(l) && SOCPATH.test(l.replace(/\s+[#;]\s.*$/, ""));
+const NOCOPY = "Creator path with no SBC equivalent: not copied, set it by hand on the SBC side";
+const keepOut = lines => lines.map(l => untrans(l) ? "# (SoC only, set by hand) " + l.trim() : l);
 function xformText(text) {
   const p = parseCfg(text);
   p.pre = xform(p.pre, "");
@@ -567,7 +576,7 @@ function applyB(rel, mutate) {
 async function rowAction(rel, r, a) {
   if (a === "cmp") { OPEN = OPEN === r.key ? null : r.key; MERGE = null; renderFile(rel); return; }
   if (a === "add" || a === "rep") {
-    const lines = xform(core(r.a), r.key);
+    const lines = keepOut(xform(core(r.a), r.key));
     const ws = scan(lines, RULES._soc);
     const extra = r.st === "soconly" ? warnHtml([{ n: 1, text: "[" + r.a.header + "]", msg: "SoC-only section by rules: it may not work on the SBC" }], "SoC-only section") : "";
     const what = a === "add" ? "Add to the SBC copy" : "Replace the SBC version with the SoC one (tunnel rules applied)";
@@ -646,7 +655,7 @@ function renderMerge(rel, r) {
     MERGE.rows = alignRows(MERGE.rows.filter(x => x.l !== null).map(x => x.l), MERGE.rows.filter(x => x.r !== null).map(x => x.r));
     clearSel(); drawBC();
   };
-  $("#bcAll").onclick = () => { snap(); MERGE.rows.forEach(x => x.r = x.l); dropEmpty(); clearSel(); drawBC(); };
+  $("#bcAll").onclick = () => copyToSbc(MERGE.rows.map((_, k) => k));
   $("#bcClose").onclick = () => { OPEN = null; MERGE = null; renderFile(rel); };
   if ($("#bcOvr")) $("#bcOvr").onclick = () => saveToOverride(rel, r, MERGE.rows.filter(x => x.r !== null).map(x => x.r));
   $("#bcApply").onclick = async () => {
@@ -678,7 +687,7 @@ function drawBC(focus) {
     const sl = MERGE.sel.l.has(i) ? " sel" : "", sr = MERGE.sel.r.has(i) ? " sel" : "";
     h += `<tr class="${MERGE.mode === "file" ? "" : rowClass(x)}" data-i="${i}">
       <td class="ln${sl}" data-s="l">${x.l !== null ? ++nl : ""}</td>
-      <td class="c l${x.l === null ? " gap" : ""}${sl}" data-s="l" spellcheck="false">${x.l !== null ? esc(x.l) : ""}</td>
+      <td class="c l${x.l === null ? " gap" : ""}${untrans(x.l) ? " nocp" : ""}${sl}" data-s="l" spellcheck="false"${untrans(x.l) ? ` title="${NOCOPY}"` : ""}>${x.l !== null ? esc(x.l) : ""}</td>
       <td class="mid"></td>
       <td class="ln${sr}" data-s="r">${x.r !== null ? ++nr : ""}</td>
       <td class="c r${x.r === null ? " gap" : ""}${sr}" data-s="r" spellcheck="false">${x.r !== null ? esc(x.r) : ""}</td></tr>`;
@@ -809,8 +818,10 @@ document.addEventListener("mousedown", e => { if (!e.target.closest("#ctx")) clo
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeCtx(); });
 function copyToSbc(idx) {
   snap();
-  idx.forEach(k => { MERGE.rows[k].r = MERGE.rows[k].l; });
+  let skip = 0;
+  idx.forEach(k => { const x = MERGE.rows[k]; if (untrans(x.l)) { if (x.l !== x.r) skip++; } else x.r = x.l; });
   dropEmpty(); clearSel(); drawBC();
+  if (skip) alertBox("Not copied", `${skip} line(s): ${NOCOPY}.`);
 }
 function deleteSbc(idx) {
   snap();
@@ -1154,7 +1165,7 @@ async function saveFile(rel) {
 }
 async function addFile(rel) {
   const f = FILES[rel];
-  const text = xformText(f.soc);
+  const text = keepOut(xformText(f.soc).split("\n")).join("\n");
   const ws = scan(text.split("\n"), RULES._soc);
   const so = socOnlyFile(rel) ? warnHtml([{ n: 1, text: rel, msg: "SoC-only file by rules" }], "SoC-only file") : "";
   if (!await confirmBox("Add " + rel + " to the SBC", `${so}${warnHtml(ws, "Contains SoC-specific content")}Tunnel rules applied:<pre>${esc(text)}</pre>
@@ -1581,17 +1592,25 @@ $("#bSettings").onclick = async () => {
     <label class="f">Files / folders to ignore, one per line (* = any name, ** = any folders; hidden .folders are always ignored)</label>
     <textarea id="s_ign" style="min-height:110px">${esc(ignoreList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_ignDef" type="button">Restore defaults</button></div>
+    <label class="f keep">Creator path = SBC path, one pair per line (tunneled mode: Creator paths are rewritten for the SBC; a line still holding /usr/data or /usr/prog is not copied)</label>
+    <textarea id="s_paths" style="min-height:130px">${esc(pathList().map(x => x[0] + "=" + x[1]).join("\n"))}</textarea>
+    <div style="text-align:right"><button id="s_pathsDef" type="button">Restore defaults</button></div>
     <p style="color:var(--dim);font-size:calc(12px + var(--fd))">oc-cfg-sync ${esc(s.version)}, curl: ${esc(s.curl || "MISSING")}</p>`;
   const ok = await modal("Settings", html, [["Cancel", false], ["Save", true, "primary"]],
     body => {
       body.querySelector("#s_fd").onchange = e => setTextSize(+e.target.value);
       body.querySelector("#s_ignDef").onclick = () => { body.querySelector("#s_ign").value = defaultIgnore().join("\n"); };
+      body.querySelector("#s_pathsDef").onclick = () => { body.querySelector("#s_paths").value = defaultPaths().map(x => x[0] + "=" + x[1]).join("\n"); };
     }, async () => {
     const v = { repo: $("#s_repo").value.trim(), ref: $("#s_ref").value.trim(), subdir: $("#s_subdir").value.trim().replace(/^\/+|\/+$/g, ""),
                 moonraker: $("#s_moon").value.trim(), apikey: $("#s_key").value, override: $("#s_ovr").value.trim() };
     const ign = $("#s_ign").value.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
     if (ign.some(x => /\s|["'`\\]/.test(x))) { await alertBox("Settings", "Ignore list: no spaces or quotes in the patterns."); return false; }
     v.ignore = ign.join(",") === defaultIgnore().join(",") ? "" : ign.join(",");
+    const pl = $("#s_paths").value.split("\n").map(x => x.trim()).filter(Boolean);
+    const badP = pl.find(x => !/^[^=\s]+=[^=\s]+$/.test(x) || /[,"'`\\]/.test(x));
+    if (badP) { await alertBox("Settings", `Path pairs: one <b>creator=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
+    v.paths = pl.join(",") === defaultPaths().map(x => x[0] + "=" + x[1]).join(",") ? "" : pl.join(",");
     try {
       await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(v).toString() });
       return true;
@@ -1599,7 +1618,7 @@ $("#bSettings").onclick = async () => {
   });
   if (!ok) { setTextSize(cur); return; }
   try { SETTINGS = await api("/api/settings"); } catch (e) {}
-  applyIgnore();
+  applyIgnore(); applyPaths(); MERGE = null;
   if (Object.values(FILES).some(f => f.dirty)) renderFiles(); else await loadAll(false);
   alertBox("Settings", "Saved. Repository or Moonraker changes need <b>Check diff</b>.");
 };
