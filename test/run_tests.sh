@@ -21,7 +21,7 @@ git clone -q --depth 1 --filter=blob:none --sparse https://github.com/FlashForge
 git -C tunnel sparse-checkout set pi/config
 cp -a tunnel/pi/config sbcroot
 mkdir -p sbcroot/plugins sbcroot/.opencreator-updater          # must be ignored
-echo "[x]" > sbcroot/plugins/foo.cfg
+printf '[x]\n[include ../notifier/notifier.cf[g]]\nbroken line here\n' > sbcroot/plugins/foo.cfg   # glob include is fine, line 3 is not
 echo "[y]" > sbcroot/.opencreator-updater/u.cfg
 echo "[z]" > sbcroot/printer-20261201_120000.cfg
 # as on an SBC with oc-plugin: [include plugins/*.cfg] right above SAVE_CONFIG

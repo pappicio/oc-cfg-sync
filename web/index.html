@@ -110,6 +110,7 @@ input[type=text],input[type=password]{width:100%;background:#101216;color:var(--
     <span id="mode" class="mode" title="Decided by the tunnel marker (tunneled.sh executable = tunneled)"></span></h1>
   <label style="font-size:calc(12px + var(--fd));color:var(--dim)"><input type="checkbox" id="optCmt" checked> comments don't count as differences</label>
   <div class="info" id="info">SoC (GitHub) &rarr; SBC (Moonraker)</div>
+  <button class="primary" id="bSaveAll" hidden>Save all</button>
   <button class="primary" id="bCheck">Check diff</button>
   <button id="bCheckCfg">Check config</button>
   <button id="bBackups">Backups</button>
@@ -181,7 +182,7 @@ const alertBox = (title, html) => modal(title, html);
 
 /* ---------------- cfg parsing ---------------- */
 const SAVE_RE = /^#\*#\s*<-+\s*SAVE_CONFIG\s*-+>/;
-const HDR_RE = /^\[([^\]]+)\]/;
+const HDR_RE = /^\[(.+?)\](?=\s*(?:[#;].*)?$)/;   // like Klipper: up to the last ] (globs: [include x.cf[g]])
 const isCmt = l => /^\s*[#;]/.test(l);
 const isBlank = l => !l.trim();
 const baseKey = k => k.replace(/ #\d+$/, "");
@@ -281,6 +282,14 @@ function globRe(g) {
     if (c === "*" && g[i + 1] === "*") { r += ".*"; i++; if (g[i + 1] === "/") i++; }
     else if (c === "*") r += "[^/]*";
     else if (c === "?") r += "[^/]";
+    else if (c === "[" && g.indexOf("]", i + 2) > i) {            // [abc] / [!abc]: one character of the set
+      const j = g.indexOf("]", i + 2);
+      let set = g.slice(i + 1, j);
+      const neg = set[0] === "!";
+      if (neg) set = set.slice(1);
+      r += "[" + (neg ? "^" : "") + set.replace(/[\\\]^]/g, "\\$&") + "]";
+      i = j;
+    }
     else r += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
   return new RegExp("^" + r + "$");
@@ -409,12 +418,32 @@ function fileSummary(rel) {
 async function loadAll(fetchFirst, noAsk) {
   const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
   TEXTCACHE = {}; VALID = null;
-  if (fetchFirst && !noAsk && dirty.length && !await confirmBox("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`, "Discard and check", "danger")) return;
+  if (fetchFirst && !noAsk && dirty.length) {
+    const a = await modal("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`,
+      [["Cancel", false], ["Save all first", "save"], ["Discard and check", "discard", "danger"]]);
+    if (a === "save") { await saveAll(); if (Object.keys(FILES).some(r => FILES[r].dirty)) return; }
+    else if (a !== "discard") return;
+  }
   try {
     if (fetchFirst) { busy("Downloading SoC config from GitHub and SBC config from Moonraker..."); LISTS = await api("/api/fetch", { method: "POST" }); }
     else LISTS = await api("/api/list");
     if (LISTS.mode && LISTS.mode !== MODE) applyMode(LISTS.mode);
-    $("#info").innerHTML = `SoC: <b>${esc(LISTS.source)}</b> &rarr; SBC: <b>${esc(LISTS.moonraker)}</b>`;
+    {
+      // two lines, broken at the space closest to the middle
+      const soc = LISTS.mode === "soc";
+      const parts = [["SoC:", 0], [LISTS.source, 1], ["\u2192", 0], ["SBC:", 0], [LISTS.moonraker, 1]];
+      const shown = parts.map(([t]) => t === "SoC:" && soc ? "Repo:" : t === "SBC:" && soc ? "Creator:" : t);
+      const total = shown.join(" ").length;
+      let pos = 0, cut = 1, best = 1e9;
+      for (let i = 0; i < parts.length - 1; i++) {
+        pos += shown[i].length;
+        const d = Math.abs(pos - total / 2);
+        if (d < best) { best = d; cut = i + 1; }
+        pos += 1;
+      }
+      $("#info").innerHTML = parts.map(([t, b], i) => (i === cut ? "<br>" : i ? " " : "") +
+        (t === "\u2192" ? "&rarr;" : b ? "<b>" + esc(t) + "</b>" : t)).join("");
+    }
     if (LISTS.error) await alertBox("Problems", `<pre>${esc(LISTS.error)}</pre>`);
     const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].filter(r => !ignored(r))
       .sort((a, b) => (b === OVR()) - (a === OVR()) || (a.includes("/") - b.includes("/")) || a.localeCompare(b));
@@ -437,7 +466,13 @@ async function loadAll(fetchFirst, noAsk) {
 /* ---------------- render ---------------- */
 function renderFiles() {
   const el = $("#files");
-  const rels = Object.keys(FILES).filter(r => !ignored(r)).sort((a, b) => (b === OVR()) - (a === OVR()));
+  {   // "Save all (N)" in the header while files have unsaved changes
+    const n = Object.keys(FILES).filter(r => FILES[r].dirty).length, b = $("#bSaveAll");
+    b.hidden = !n;
+    b.textContent = `Save all (${n})`;
+    if (MODE === "soc") relabel(b);
+  }
+  const rels = Object.keys(FILES).filter(r => !ignored(r) || FILES[r].extra).sort((a, b) => (b === OVR()) - (a === OVR()));
   if (!LISTS || (!rels.length && !LISTS.sbc.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
   const o = overrideState();
   let h = o.exists ? "" : `<div class="ftools"><button class="primary" id="bOvr">+ Add ${esc(OVR())}</button></div>`;
@@ -1092,7 +1127,16 @@ async function doSave(rel, text) {
     if (!LISTS.sbc.includes(rel)) LISTS.sbc.push(rel);
     busy();
     return r;
-  } catch (e) { busy(); await alertBox("Save failed", esc(e.message)); return null; }
+  } catch (e) {
+    busy();
+    const plug = /^plugins\//.test(rel);
+    const why = /HTTP 403/.test(e.message)
+      ? (plug ? "<p>Moonraker does not allow writing this file: files in <b>plugins/</b> are links to the plugin's own files, managed by oc-plugin. Change it in the plugin (its repository), not here.</p>"
+              : "<p>Moonraker refused to write this file (HTTP 403): it is read-only for Moonraker, or a link to a file outside the config folder.</p>")
+      : "";
+    await alertBox("Save failed", esc(e.message) + why);
+    return null;
+  }
 }
 async function saveFile(rel) {
   const f = FILES[rel];
@@ -1225,7 +1269,7 @@ async function checkConfig(getText, files) {
       if (!raw.trim() || /^\s*[#;]/.test(raw)) continue;           // blank lines may sit inside multi-line values
       if (raw[0] === "[") {
         opt = null;
-        const m = /^\[([^\]]*)\]\s*([#;].*)?$/.exec(raw);
+        const m = /^\[(.*?)\]\s*([#;].*)?$/.exec(raw);
         if (!m) { add("error", rel, n, null, "Malformed section header: " + raw.trim(), "A header is [name] alone on its line (a # comment after it is fine)."); sec = null; continue; }
         const name = m[1].trim().replace(/\s+/g, " ");
         if (!name) { add("error", rel, n, null, "Empty section header []", "Give the section a name or remove the line."); sec = null; continue; }
@@ -1331,11 +1375,20 @@ function issueHtml(x, i, showFile) {
   return `<div class="iss ${x.sev}"><div class="it">${sevIcon(x.sev)} <b>${showFile ? esc(x.file) + (x.line ? ":" + x.line : "") : x.line ? "line " + x.line : ""}</b>
     ${x.section ? `<span class="isec">[${esc(x.section)}]</span>` : ""} ${esc(x.msg)}
     ${x.hint ? `<div class="hint2">&#8594; ${esc(x.hint)}</div>` : ""}</div>
-    ${x.line || FILES[x.file] ? `<button data-go="${i}">Go</button>` : ""}</div>`;
+    ${x.line || FILES[x.file] ? `<button data-go="${i}">${FILES[x.file] || (LISTS && LISTS.sbc.includes(x.file)) ? "Edit" : "Go"}</button>` : ""}</div>`;
 }
 function bindGo(root, list) { root.querySelectorAll("button[data-go]").forEach(b => b.onclick = () => goIssue(list[+b.dataset.go])); }
 async function goIssue(x) {
   document.querySelectorAll(".modal-bg").forEach(m => m.remove());
+  if (!FILES[x.file] && LISTS && LISTS.sbc.includes(x.file)) {
+    // an ignored file (e.g. plugins/): open it anyway, in the editor, to fix the problem
+    try {
+      const t = await sbcText(x.file);
+      const soc = LISTS.soc.includes(x.file) ? await api("/api/file?side=soc&path=" + encodeURIComponent(x.file)) : null;
+      FILES[x.file] = { soc, orig: t, work: t, dirty: false, extra: true };
+      if (/^plugins\//.test(x.file)) await alertBox(x.file, "This file belongs to a plugin (a link made by oc-plugin): Moonraker will not let you save it here. It opens so you can see the problem; fix it in the plugin.");
+    } catch (e) { /* falls back to the read-only view below */ }
+  }
   if (FILES[x.file] && FILES[x.file].work != null) {
     CUR = x.file; OPEN = null; MERGE = null; EDIT = x.file;
     renderFiles(); renderFile(x.file);
@@ -1351,7 +1404,7 @@ async function goIssue(x) {
   let t = "";
   try { t = await sbcText(x.file); } catch (e) {}
   const lines = t.split("\n"), a = Math.max(0, x.line - 8), b = Math.min(lines.length, x.line + 8);
-  alertBox(x.file, `${issueHtml(x, 0, true).replace(/<button[^>]*>Go<\/button>/, "")}<pre>${lines.slice(a, b).map((l, k) => (a + k + 1 === x.line ? "> " : "  ") + String(a + k + 1).padStart(4) + "  " + esc(l)).join("\n")}</pre>`);
+  alertBox(x.file, `${issueHtml(x, 0, true).replace(/<button[^>]*>(Go|Edit)<\/button>/, "")}<pre>${lines.slice(a, b).map((l, k) => (a + k + 1 === x.line ? "> " : "  ") + String(a + k + 1).padStart(4) + "  " + esc(l)).join("\n")}</pre>`);
 }
 function renderProblems() {
   CUR = "__problems__"; OPEN = null; MERGE = null; EDIT = null;
@@ -1577,6 +1630,17 @@ $("#bBackups").onclick = async () => {
   };
   modal("Backups (on the SBC)", html, [["Close", true]], onOpen);
 };
+
+/* every file with unsaved changes, one after the other (each shows its changes and asks) */
+async function saveAll() {
+  const list = Object.keys(FILES).filter(r => FILES[r].dirty);
+  for (const rel of list) {
+    CUR = rel; OPEN = null; MERGE = null; EDIT = null;
+    renderFiles(); renderFile(rel);
+    if (!await saveFile(rel)) break;
+  }
+}
+$("#bSaveAll").onclick = saveAll;
 
 /* ---------------- start ---------------- */
 (async () => {

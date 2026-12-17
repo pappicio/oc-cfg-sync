@@ -321,6 +321,17 @@ Klipper is **not** restarted: use **Restart Klipper** when all files are done.
 
 ---
 
+### Save all
+
+While files have unsaved changes the header shows **Save all (N)**: it saves them one after the other, each with
+its own list of changes to confirm. The *Unsaved changes* prompt of **Check diff** offers **Save all first** too.
+
+### Files of plugins
+
+Files in `plugins/` are links to the plugins' own files (made by oc-plugin): they are ignored in the list, but the
+config check still reads them, because Klipper does. **Edit** on a problem opens such a file to show it, but
+Moonraker does not allow saving it (HTTP 403): fix it in the plugin.
+
 ## Warnings
 
 Before every copy, add, replace or save the page scans the lines that would go to the SBC for SoC-specific content that the rules could not convert (`soc_patterns`), for example:

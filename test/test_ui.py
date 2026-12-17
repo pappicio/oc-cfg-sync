@@ -325,14 +325,24 @@ async def check_tests(pg):
     check("check: include loop", has("error", "extra/loop-b.cfg", 1, "Include loop"))
     check("check: SAVE_CONFIG conflict", has("warn", B, 28, "'pid_kp' is also stored by SAVE_CONFIG"))
     # printer.mesh.cfg: the compare test above copied part of a newer upstream macro into it
-    check("check: no false errors elsewhere", not [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg", "printer.mesh.cfg")])
-    if [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg")]:
-        print("    ", [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg")])
+    check("check: no false errors elsewhere", not [i for i in issues if i[0] == "error" and i[1] not in (B, "extra/loop-b.cfg", "printer.mesh.cfg", "plugins/foo.cfg")])
+    check("check: glob include [g] is a valid header", not [i for i in issues if i[1] == "plugins/foo.cfg" and "Malformed" in i[3]])
+    check("check: error in an ignored file found", has("error", "plugins/foo.cfg", 3, "Option outside any section"))
     await pg.screenshot(path=os.path.join(W, "shot_problems.png"))
     # Go: opens the file in the editor on that line
     await pg.locator("div.iss", has_text="Malformed section header").locator("button").click()
     await pg.wait_for_selector("#bcBody table")
     check("Go opens the line", await pg.eval_on_selector_all("#bcBody td.c.r.sel", "e => e.map(x => x.innerText)") == ["[bad header"])
+    # an ignored file (plugins/): Edit opens it in the editor on that line, Save works as for any file
+    await pg.click('#files .f[data-rel="__problems__"]')
+    btn = pg.locator("div.iss", has_text="broken line here").locator("button")
+    check("ignored file: button says Edit", (await btn.inner_text()).strip() == "Edit")
+    await btn.click()
+    await pg.wait_for_selector(".modal-bg .mb >> text=belongs to a plugin"); await pg.click(".modal-bg .mf button")
+    await pg.wait_for_selector("#bcBody table")
+    check("ignored file opens in the editor on the line",
+          await pg.eval_on_selector_all("#bcBody td.c.r.sel", "e => e.map(x => x.innerText)") == ["broken line here"]
+          and "plugins/foo.cfg" in await pg.inner_text("#view h2"))
 
     # restart: pre-check lists the errors; Klipper (fake) fails; restore puts back the session's files
     mr_state("error", "Option 'gcode' in section 'gcode_macro NO_GCODE' must be specified")
