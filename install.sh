@@ -12,7 +12,6 @@ sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
 
 BIN="$SCRIPT_DIR/bin/oc-cfg-sync"
 [ -f "$BIN" ] || { echo "ERROR: compiled daemon not found: $BIN (build it with make, see README)"; exit 1; }
-chmod 755 "$BIN" "$SCRIPT_DIR/bin/oc-cfg-sync-service.sh"
 
 if [ ! -x /opt/bin/curl ]; then
     [ -x "$OPKG" ] || { echo "ERROR: Entware opkg not found at $OPKG (needed for curl with HTTPS)"; exit 1; }
