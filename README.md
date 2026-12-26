@@ -2,6 +2,9 @@
 
 A web tool for the **Flashforge Creator 5 / 5 Pro** running OpenCreator that keeps the Klipper configuration of the **SBC** (Raspberry Pi, Radxa, Orange Pi... used in **tunneled mode**) aligned with the official **SoC configuration** published in [opencreator-fs](https://github.com/FlashForge-C5-Modding-Group/opencreator-fs) (`fs/usr/data/config`).
 
+> **Disclaimer:** use this plugin at your own risk. The author takes no responsibility for any damage to the printer,
+> to prints, to property or to people caused by using it.
+
 Native C daemon: **~740 kB RAM** on the printer.
 
 Think of it as a small **Beyond Compare for Klipper configs**:
