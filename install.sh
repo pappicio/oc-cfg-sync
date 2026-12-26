@@ -7,6 +7,8 @@ PATH="/opt/bin:/opt/sbin:$PATH"; export PATH
 
 [ -d /usr/data/opencreator ] ||
     { echo "ERROR: oc-cfg-sync runs on the Creator 5 (it aligns the SBC from there)"; exit 1; }
+# Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
+sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
 
 BIN="$SCRIPT_DIR/bin/oc-cfg-sync"
 [ -f "$BIN" ] || { echo "ERROR: compiled daemon not found: $BIN (build it with make, see README)"; exit 1; }
