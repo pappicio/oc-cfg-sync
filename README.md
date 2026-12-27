@@ -333,6 +333,9 @@ defaults** goes back to the rules. A line that still holds `/usr/data` or `/usr/
 equivalent: it is not copied (struck through on the SoC side, commented out when a whole section or file is
 added): set it by hand on the SBC side.
 
+In the `command:` of `oc_shaper_graph` the page also adds `--klippy $HOME/klipper/klippy`: without it
+`shaper_graph.py` looks for Klipper in the Creator's own path.
+
 ### Save all
 
 While files have unsaved changes the header shows **Save all (N)**: it saves them one after the other, each with

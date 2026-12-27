@@ -310,6 +310,9 @@ function xform(lines, key) {
     const o = l;
     for (const [a, b] of PATHS) l = l.split(a).join(b);
     if (l !== o && !/^\s*command\s*[:=]/.test(l)) l = l.replace(/\$HOME\//g, "~/");
+    // shaper_graph.py defaults --klippy to the Creator's path: the SBC needs its own (sync_configs.py adds it too)
+    if (MODE !== "soc" && /^\s*command\s*[:=]/.test(l) && !l.includes("--klippy"))
+      l = l.replace("shaper_graph.py --out-dir", "shaper_graph.py --klippy $HOME/klipper/klippy --out-dir");
     return l;
   });
   const ser = (RULES.serial_map || {})[baseKey(key)];
