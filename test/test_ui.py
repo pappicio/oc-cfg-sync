@@ -63,6 +63,43 @@ async def main():
         await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
         st = await pg.evaluate("fetch('api/settings').then(r=>r.json()).then(j=>j.paths)")
         check("restore default pairs", st == "")
+        # read-only list: different on purpose between SoC and SBC, shown but never copied
+        await pg.click('#files .f[data-rel="printer.misc.cfg"]')
+        row = pg.locator("table.sec tr", has_text="[gcode_macro _OC_FIRST_SETUP]")
+        check("read-only macro: own dot, only View", await row.locator(".s-ro").count() == 1 and await row.locator("button").all_inner_texts() == ["View"])
+        check("read-only is not pending", "1 read-only" in await pg.inner_text('#files .f[data-rel="printer.misc.cfg"]') and "different" not in await pg.inner_text('#files .f[data-rel="printer.misc.cfg"]'))
+        await row.locator("button").click(); await pg.wait_for_selector("#bcBody tr.chg")
+        check("read-only view: only Close", set(await pg.locator("#mergeBox button").all_inner_texts()) == {"Close"})
+        await pg.dblclick("#bcBody tr.chg td.c.r >> nth=0"); check("read-only view: no editing", await editing(pg) == 0)
+        await pg.click("#bcBody tr.chg td.c.l >> nth=0", button="right"); check("read-only view: no menu", await pg.locator("#ctx").count() == 0)
+        await pg.locator("#mergeBox .foot button").click(); check("the button at the bottom closes it", await pg.locator("#mergeBox").count() == 0)
+        await pg.click("#bSettings"); await pg.wait_for_selector("#s_ro")
+        check("settings show the read-only list", await pg.input_value("#s_ro") == "[gcode_macro _OC_FIRST_SETUP]")
+        await pg.fill("#s_ro", "[gcode_macro _oc_first*]\nrespond type=command msg=\"action:prompt_text it's, 100% *\"")
+        await pg.click(".modal-bg .mf button.primary"); await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
+        SETTINGS = "fetch('api/settings').then(r=>r.json()).then(j=>{SETTINGS=j;return readonlyList()})"
+        check("spaces, quotes, commas survive the save", await pg.evaluate(SETTINGS) == ["[gcode_macro _oc_first*]", "respond type=command msg=\"action:prompt_text it's, 100% *\""])
+        check("wildcard, any case", await pg.locator("table.sec tr", has_text="[gcode_macro _OC_FIRST_SETUP]").locator(".s-ro").count() == 1)
+        T = """(a => { const keep = [RO, FILES['t.cfg']]; SETTINGS.readonly = packReadonly(a[0]); applyReadonly();
+          FILES['t.cfg'] = { soc: a[1], orig: a[2], work: a[2] }; const st = analyze('t.cfg').rows.map(r => r.st); delete FILES['t.cfg']; return st; })"""
+        A, B = "[fan]\npin: PA1\nspeed: 1\n", "[fan]\npin: PB7\nspeed: 1\n"
+        check("line: only that one differs", await pg.evaluate(T, [["pin: P*"], A, B]) == ["ro"])
+        check("line: another one differs too", await pg.evaluate(T, [["pin: P*"], A, B.replace("1", "2")]) == ["diff"])
+        check("a longer name is not caught", await pg.evaluate(T, [["[fan]"], A.replace("fan", "fan_x"), B.replace("fan", "fan_x")]) == ["diff"])
+        r2 = await pg.evaluate("""() => { SETTINGS.readonly = packReadonly(['pin: P*']); applyReadonly();
+          CUR = 't.cfg'; FILES['t.cfg'] = { soc: '[fan]\\npin: PA1\\nspeed: 1\\n', orig: '[fan]\\npin: PB7\\nspeed: 2\\n', work: '[fan]\\npin: PB7\\nspeed: 2\\n' };
+          OPEN = 'fan'; renderFiles(); renderFile('t.cfg'); const acts = [...document.querySelectorAll('table.sec button[data-a]')].map(b => b.textContent);
+          document.querySelector('#mergeBox [data-foot=bcAll]').click(); const out = MERGE.rows.map(x => x.r); document.querySelectorAll('.modal-bg').forEach(m => m.remove());
+          deleteSbc([1]); const after = MERGE.rows.map(x => x.r); document.querySelectorAll('.modal-bg').forEach(m => m.remove());
+          const lock = document.querySelectorAll('#bcBody tr.lock').length; delete FILES['t.cfg']; CUR = null; OPEN = null; MERGE = null; return [acts, out, after, lock]; }""")
+        check("line: not copied, not deleted, no Replace; the rest is copied", r2 == [["Compare"], ["[fan]", "pin: PB7", "speed: 1"], ["[fan]", "pin: PB7", "speed: 1"], 1])
+        check("SoC mode: the list is off", await pg.evaluate("() => { MODE = 'soc'; applyReadonly(); const n = RO.secs.length + RO.lines.length; MODE = 'tunneled'; applyReadonly(); return n; }") == 0)
+        await pg.click("#bSettings"); await pg.wait_for_selector("#s_ro"); await pg.fill("#s_ro", "")
+        await pg.click(".modal-bg .mf button.primary"); await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
+        check("empty list: nothing is read-only", await pg.evaluate(SETTINGS) == [] and await pg.locator("#files .s-ro").count() == 0)
+        await pg.click("#bSettings"); await pg.wait_for_selector("#s_ro"); await pg.click("#s_roDef")
+        await pg.click(".modal-bg .mf button.primary"); await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
+        check("restore the default list", await pg.evaluate(SETTINGS) == ["[gcode_macro _OC_FIRST_SETUP]"])
         await pg.click('#files .f[data-rel="printer.base.cfg"]')
         st = await pg.locator("table.sec tr", has_text="[mcu eboard]").inner_text()
         check("mcu = tunnel rules", "tunnel rules" in st)

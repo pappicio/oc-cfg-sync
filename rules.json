@@ -61,6 +61,9 @@
     "temperature_sensor host_pi",
     "include plugins/*.cfg"
   ],
+  "read_only": [
+    "[gcode_macro _OC_FIRST_SETUP]"
+  ],
   "ignore_files": [
     "grumpyscreen.cfg",
     "plugins/**",

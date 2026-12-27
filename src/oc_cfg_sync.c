@@ -36,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.4.2"
+#define VERSION     "1.5.0"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
 #define TMP         "/tmp/oc-cfg-sync"
@@ -53,7 +53,7 @@ static char g_data[512];
 static int g_port = 8791;
 
 static struct {
-    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160], ignore[1024], override[256], paths[4096];
+    char repo[160], ref[80], subdir[256], moonraker[256], apikey[160], ignore[1024], override[256], paths[4096], readonly[4096];
 } S;
 
 /* ---- small helpers ------------------------------------------------------------ */
@@ -364,6 +364,7 @@ static void load_settings(void)
     S.apikey[0] = 0;
     S.ignore[0] = 0;
     S.paths[0] = 0;
+    S.readonly[0] = 0;
     snprintf(S.override, sizeof S.override, "my-printer.cfg");
     settings_path(path, sizeof path);
     f = fopen(path, "r");
@@ -392,6 +393,8 @@ static void load_settings(void)
             snprintf(S.ignore, sizeof S.ignore, "%s", v);
         else if (!strcmp(line, "paths"))
             snprintf(S.paths, sizeof S.paths, "%s", v);
+        else if (!strcmp(line, "readonly"))
+            snprintf(S.readonly, sizeof S.readonly, "%s", v);
         else if (!strcmp(line, "override") && *v && safe_rel(v) && ends_with(v, ".cfg"))
             snprintf(S.override, sizeof S.override, "%s", v);
     }
@@ -1104,11 +1107,11 @@ static void h_settings(int fd, req_t *r)
 {
     buf_t b = { 0 };
     if (!strcmp(r->method, "POST")) {
-        static char v[8][4096];
+        static char v[9][4096];
         char path[600];
-        const char *keys[8] = { "repo", "ref", "subdir", "moonraker", "apikey", "ignore", "override", "paths" };
+        const char *keys[9] = { "repo", "ref", "subdir", "moonraker", "apikey", "ignore", "override", "paths", "readonly" };
         int i;
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 9; i++) {
             query_get(r->body, keys[i], v[i], sizeof v[i]);
             if (!valid_setting(v[i])) {
                 respond_err(fd, 400, "invalid characters in settings");
@@ -1126,7 +1129,7 @@ static void h_settings(int fd, req_t *r)
         }
         if (!strcmp(v[4], "********"))   /* unchanged */
             snprintf(v[4], sizeof v[4], "%s", S.apikey);
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 9; i++) {
             b_str(&b, keys[i]);
             b_str(&b, "=");
             b_str(&b, v[i]);
@@ -1161,6 +1164,8 @@ static void h_settings(int fd, req_t *r)
     b_json_str(&b, S.override);
     b_str(&b, ",\"paths\":");
     b_json_str(&b, S.paths);
+    b_str(&b, ",\"readonly\":");
+    b_json_str(&b, S.readonly);
     b_fmt(&b, ",\"mode\":\"%s\",\"target\":", is_tunneled() ? "tunneled" : "soc");
     b_json_str(&b, target_moonraker());
     b_fmt(&b, ",\"started\":%ld,\"version\":\"%s\",\"curl\":", g_started, VERSION);

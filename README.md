@@ -42,6 +42,7 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
 - [Backups and restore](#backups-and-restore)
 - [Config check and safe restart](#config-check-and-safe-restart)
 - [Settings](#settings)
+- [Read-only: different on purpose](#read-only-different-on-purpose)
 - [Rules (rules.json)](#rules-rulesjson)
 - [Ignored files](#ignored-files)
 - [How it works](#how-it-works)
@@ -105,7 +106,7 @@ http://opencreatorsoc.local:8791/      (with opencreator-mdns)
 
 The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
 
-The header shows the versions of the daemon and of the page (`v1.3.0 / ui 1.3.0`): if a number is older than expected, the daemon or the page was not updated.
+The header shows the version of the daemon.
 
 ---
 
@@ -187,6 +188,7 @@ Comment lines directly above a section header (after a blank line) belong to tha
 | ⚪ | only on SBC | Present only on the SBC: yours, or removed from opencreator-fs. |
 | ◯ | SBC-only (rules) | Needed by the tunnel (`sbc_only_sections`), e.g. `[temperature_sensor host_pi]`. |
 | 🔴 | different | Real differences. |
+| light blue | read-only | Different on purpose, listed in Settings: see [Read-only](#read-only-different-on-purpose). |
 
 A ⚠ with a number next to a section name means the SoC version contains things that do not belong on the SBC (see [Warnings](#warnings)); hover it for the list.
 
@@ -451,6 +453,22 @@ Settings (except text size) are stored on the printer in `/usr/data/opencreator/
 
 ---
 
+## Read-only: different on purpose
+
+Some macros must differ between SoC and SBC: `[gcode_macro _OC_FIRST_SETUP]`, for example, tells the owner of a tunneled printer to
+calibrate what the SoC reads from FlashForge's files. **Settings > Read-only** lists them, one per line:
+
+| Line | What it covers |
+|---|---|
+| `[gcode_macro NAME]`, `[section]` | the whole macro or section, in any file |
+| any other text, as in the compare view | that line only, e.g. `pin: PA1` |
+
+`*` is anything, upper and lower case are the same. They get a light blue dot and do not count as differences. **View** shows the two sides,
+without copying or editing; in a section with a read-only line that line is skipped and the rest works as usual, without **Replace**.
+Only in tunneled mode. An empty list turns it off; **Restore defaults** puts back the one of `rules.json` (`read_only`).
+
+---
+
 ## Rules (rules.json)
 
 `rules.json` in the plugin folder describes how the SoC config maps to the tunneled SBC. To customize it, copy it to `/usr/data/opencreator/plugins/.data/oc-cfg-sync/rules.json`: that copy wins and survives updates.
@@ -462,6 +480,7 @@ Settings (except text size) are stored on the printer in `/usr/data/opencreator/
 | `section_pairs` | SoC section → SBC section that replaces it (*tunnel equivalent*). Default: `creator5_beeper` → `creator5_remote_beeper`. |
 | `soc_only_sections` | Sections that normally stay off the SBC: `creator5_beeper`, `danger_options`, `c5_mcu_flash`. |
 | `sbc_only_sections` | Sections the tunnel needs: `creator5_remote_beeper`, `temperature_sensor host_pi`, `include plugins/*.cfg` (the override include is added automatically). |
+| `read_only` | Default [read-only](#read-only-different-on-purpose) list: `[gcode_macro _OC_FIRST_SETUP]`. |
 | `ignore_files` | Default ignore list (see below). |
 | `soc_only_files` | Files that normally stay off the SBC: `ace/*`, `grumpyscreen.cfg`, `printer.dryer.cfg`. |
 | `soc_patterns` | `{"re": regex, "msg": text}` warnings for content going to the SBC. |

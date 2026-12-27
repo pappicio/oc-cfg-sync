@@ -6,7 +6,7 @@
 <title>OC Config Sync</title>
 <style>
 :root{--fd:2px;--bg:#15171c;--panel:#1d2027;--panel2:#252932;--line:#333845;--fg:#d9dde5;--dim:#8a91a0;
---green:#3fb950;--blue:#58a6ff;--yellow:#d29922;--red:#f85149;--grey:#8b949e;--purple:#bc8cff;--accent:#e8743b}
+--green:#3fb950;--blue:#58a6ff;--yellow:#d29922;--red:#f85149;--grey:#8b949e;--purple:#bc8cff;--cyan:#22d3ee;--accent:#e8743b}
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:calc(14px + var(--fd))/1.4 system-ui,Segoe UI,Roboto,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;z-index:5}
@@ -28,7 +28,7 @@ main{display:flex;flex:1;min-height:0}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
 .s-same{background:var(--green)} .s-pair{background:var(--green);box-shadow:0 0 0 2px var(--blue)}
 .s-tunnel{background:var(--blue)} .s-comments{background:var(--purple)} .s-add{background:var(--yellow)}
-.s-sbconly{background:var(--grey)} .s-diff{background:var(--red)} .s-rule{background:transparent;border:2px solid var(--dim)}
+.s-sbconly{background:var(--grey)} .s-diff{background:var(--red)} .s-rule{background:transparent;border:2px solid var(--dim)} .s-ro{background:var(--cyan)}
 table{border-collapse:collapse;width:100%}
 .sec td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
 .sec tr:hover td{background:#1b1e25}
@@ -51,6 +51,8 @@ table{border-collapse:collapse;width:100%}
 .bc{background:var(--panel);border:1px solid var(--line);border-radius:8px;margin:6px 0 10px}
 .bc .tb{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--line)}
 .bc .tb .hint{color:var(--dim);font-size:calc(12px + var(--fd));flex:1}
+.bc .tb.foot{border-bottom:0;border-top:1px solid var(--line)}
+.bct tr.lock td.c{background:#123038 !important}
 .bc .cap{display:flex;font-size:calc(12px + var(--fd));color:var(--dim);padding:4px 8px 0}
 .bc .cap div{flex:1}
 .bct{width:100%;border-collapse:collapse;table-layout:fixed;font-family:ui-monospace,Consolas,monospace;font-size:calc(12px + var(--fd))}
@@ -144,6 +146,7 @@ const ST = {
   soconly: ["s-rule",    "SoC-only (rules)"],
   sbconly: ["s-sbconly", "only on SBC"],
   sbcrule: ["s-rule",    "SBC-only (rules)"],
+  ro:      ["s-ro",      "different on purpose: read-only (Settings)"],
   diff:    ["s-diff",    "different"]
 };
 
@@ -278,6 +281,7 @@ function prepRules() {
   RULES._sbc = (RULES.sbc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
   RULES._files = (RULES.soc_only_files || []).map(globRe);
   applyIgnore();
+  applyReadonly();
 }
 function globRe(g) {
   let r = "";
@@ -303,6 +307,25 @@ const ignoreList = () => SETTINGS.ignore ? SETTINGS.ignore.split(",").filter(Boo
 function applyIgnore() { RULES._ignore = ignoreList().map(globRe); }
 // hidden files/folders (.opencreator-updater/, .theme/ ...) are always ignored
 const ignored = rel => /(^|\/)\./.test(rel) || RULES._ignore.some(r => r.test(rel));
+/* read-only (Settings), tunneled mode only: what is different on purpose between the two machines. "[section]" is a whole
+   section or macro, anything else a line as the compare view shows it; * = anything. Shown, never copied. */
+const defaultReadonly = () => (RULES_ALL || RULES).read_only || [];
+const packReadonly = l => l.map(x => encodeURIComponent(x).replace(/'/g, "%27")).join(",");   // settings hold no spaces, quotes or commas
+const readonlyList = () => SETTINGS.readonly === "-" ? [] : SETTINGS.readonly ? SETTINGS.readonly.split(",").map(decodeURIComponent) : defaultReadonly();
+const roNorm = l => l.replace(/\s+[#;]\s.*$/, "").trim().replace(/\s+/g, " ");
+const roRe = x => new RegExp("^" + x.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$", "i");
+let RO = { secs: [], lines: [] };
+function applyReadonly() {
+  RO = { secs: [], lines: [] };
+  if (MODE === "soc") return;
+  for (const x of readonlyList()) {
+    const m = /^\[(.+)\]$/.exec(x.trim());
+    if (m) RO.secs.push(roRe(normKey(m[1]))); else if (roNorm(x)) RO.lines.push(roRe(roNorm(x)));
+  }
+}
+const roSec = key => RO.secs.some(r => r.test(baseKey(key)));
+const roLine = l => l != null && RO.lines.length > 0 && !isBlank(l) && !isCmt(l) && RO.lines.some(r => r.test(roNorm(l)));
+const ROMSG = "read-only (Settings): different on purpose between SoC and SBC";
 function xform(lines, key) {
   // pairs are written with $HOME; Klipper itself only expands ~ (filename:, path:, include):
   // $HOME stays only in shell commands (command: of gcode_shell_command), where the shell expands it
@@ -323,7 +346,7 @@ function xform(lines, key) {
 const SOCPATH = /(^|[\s"'=:,(])\/usr\/(data|prog)\//;
 const untrans = l => MODE !== "soc" && l != null && !isCmt(l) && SOCPATH.test(l.replace(/\s+[#;]\s.*$/, ""));
 const NOCOPY = "Creator path with no SBC equivalent: not copied, set it by hand on the SBC side";
-const keepOut = lines => lines.map(l => untrans(l) ? "# (SoC only, set by hand) " + l.trim() : l);
+const keepOut = lines => lines.map(l => untrans(l) ? "# (SoC only, set by hand) " + l.trim() : roLine(l) ? "# (read-only, set by hand) " + l.trim() : l);
 function xformText(text) {
   const p = parseCfg(text);
   p.pre = xform(p.pre, "");
@@ -387,17 +410,19 @@ function analyze(rel) {
     if (!b) {
       const pk = pairs[baseKey(s.key)];
       if (pk && bmap.get(pk)) { usedB.add(pk); rows.push({ key: s.key, a: s, b: bmap.get(pk), st: "pair" }); continue; }
-      rows.push({ key: s.key, a: s, b: null, st: inList(RULES.soc_only_sections, s.key) ? "soconly" : "add" });
+      rows.push({ key: s.key, a: s, b: null, st: roSec(s.key) ? "ro" : inList(RULES.soc_only_sections, s.key) ? "soconly" : "add" });
       continue;
     }
     usedB.add(b.key);
     const ca = core(s), cb = core(b);
     let st;
     if (norm(ca, false) === norm(cb, false)) st = "same";
+    else if (roSec(s.key)) st = "ro";
     else {
       const x = xform(ca, s.key);
       if (norm(x, false) === norm(cb, false)) st = "tunnel";
       else if (OPT.ignoreCmt && norm(x, true) === norm(cb, true)) st = "comments";
+      else if (RO.lines.length && norm(x.filter(l => !roLine(l)), OPT.ignoreCmt) === norm(cb.filter(l => !roLine(l)), OPT.ignoreCmt)) st = "ro";
       else st = "diff";
     }
     rows.push({ key: s.key, a: s, b, st });
@@ -406,7 +431,7 @@ function analyze(rel) {
   B.secs.forEach((b, bi) => {
     if (usedB.has(b.key) || amap.has(b.key)) return;
     const sbcOwn = inList(RULES.sbc_only_sections, b.key) || baseKey(b.key) === "include " + OVR().toLowerCase();
-    const row = { key: b.key, a: null, b, st: sbcOwn ? "sbcrule" : "sbconly" };
+    const row = { key: b.key, a: null, b, st: roSec(b.key) ? "ro" : sbcOwn ? "sbcrule" : "sbconly" };
     let pos = -1;
     for (let k = bi - 1; k >= 0 && pos < 0; k--) pos = rows.findIndex(r => r.b && r.b.key === B.secs[k].key);
     rows.splice(pos + 1, 0, row);
@@ -426,11 +451,11 @@ function fileSummary(rel) {
   const c = {};
   rows.forEach(r => c[r.st] = (c[r.st] || 0) + 1);
   const pend = (c.diff || 0) + (c.add || 0) + (c.tunnel || 0) + (c.comments || 0) + (c.sbconly || 0);
-  const icon = c.diff ? "s-diff" : c.add ? "s-add" : c.tunnel ? "s-tunnel" : c.comments ? "s-comments" : c.sbconly ? "s-sbconly" : "s-same";
+  const icon = c.diff ? "s-diff" : c.add ? "s-add" : c.tunnel ? "s-tunnel" : c.comments ? "s-comments" : c.sbconly ? "s-sbconly" : c.ro ? "s-ro" : "s-same";
   const parts = [];
   const short = { diff: "different", add: "to add", tunnel: "tunnel rules", comments: "comments", sbconly: "SBC-only" };
   for (const k of ["diff", "add", "tunnel", "comments", "sbconly"]) if (c[k]) parts.push(c[k] + " " + short[k]);
-  return { icon, text: pend ? parts.join(", ") : "aligned" };
+  return { icon, text: (pend ? parts.join(", ") : "aligned") + (c.ro ? `, ${c.ro} read-only` : "") };
 }
 
 /* ---------------- load ---------------- */
@@ -545,11 +570,11 @@ function renderFile(rel) {
   html += `<table class="sec">`;
   rows.forEach((r, i) => {
     const [cls, txt] = ST[r.st];
-    const ws = r.a && r.st !== "same" && r.st !== "pair" ? scan(xform(core(r.a), r.key), RULES._soc) : [];
+    const ws = r.a && !["same", "pair", "ro"].includes(r.st) ? scan(xform(core(r.a), r.key), RULES._soc) : [];
     let act = "";
-    if (r.st !== "pair") act += `<button data-a="cmp" data-i="${i}">Compare</button>`;
-    if (["tunnel", "comments", "diff"].includes(r.st) && !r.top) act += `<button data-a="rep" data-i="${i}">Replace</button>`;
-    if (r.st === "pair") act += `<button data-a="cmp" data-i="${i}">View</button>`;
+    if (r.st !== "pair" && r.st !== "ro") act += `<button data-a="cmp" data-i="${i}">Compare</button>`;
+    if (["tunnel", "comments", "diff"].includes(r.st) && !r.top && ![...core(r.a), ...core(r.b)].some(roLine)) act += `<button data-a="rep" data-i="${i}">Replace</button>`;
+    if (r.st === "pair" || r.st === "ro") act += `<button data-a="cmp" data-i="${i}">View</button>`;
     if (r.st === "add" || r.st === "soconly") act += `<button data-a="add" data-i="${i}">Add</button>`;
     if (r.st === "sbconly" || r.st === "sbcrule") act += `<button class="danger" data-a="del" data-i="${i}">Delete</button>`;
     const nm = r.top ? r.key : (r.st === "pair" ? `[${r.a.header}] &harr; [${esc(r.b.header)}]` : `[${esc((r.a || r.b).header)}]`);
@@ -652,6 +677,16 @@ function renderMerge(rel, r) {
     MERGE = { rel, key: r.key, rows: alignRows(left, right), sel: { l: new Set(), r: new Set() }, anchor: { l: 0, r: 0 }, undo: [] };
   }
   box.className = "bc";
+  if (r.st === "ro") {
+    MERGE.ro = true;
+    box.innerHTML = `<div class="tb"><span class="hint"><span class="dot s-ro"></span><b>Read-only</b>: SoC and SBC are different here on purpose, so nothing can be copied or edited. The list is in <b>Settings</b>.</span>
+      <button id="bcClose">Close</button></div>
+      <div class="cap"><div>SoC (tunnel rules applied)</div><div>SBC</div></div><div id="bcBody"></div>`;
+    drawBC();
+    $("#bcClose").onclick = () => { OPEN = null; MERGE = null; renderFile(rel); };
+    footButtons(box);
+    return;
+  }
   box.innerHTML = `<div class="tb">
       <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click on SoC: <b>Copy to SBC</b>. Double-click a line to edit it (Enter = new line, Esc = done).</span>
       <button id="bcUndo">Undo</button><button id="bcRealign">Realign</button><button id="bcAll">All SoC &rarr; SBC</button>
@@ -687,15 +722,30 @@ function renderMerge(rel, r) {
       }
     });
   };
+  footButtons(box);
+}
+/* the buttons of the bar once more under the lines: a long section needs no scrolling back up */
+function footButtons(box) {
+  const foot = document.createElement("div");
+  foot.className = "tb foot";
+  foot.innerHTML = `<span class="hint"></span>`;
+  box.querySelectorAll(".tb:not(.foot) button").forEach(b => {
+    const c = document.createElement("button");
+    c.innerHTML = b.innerHTML; c.className = b.className; c.dataset.foot = b.id;
+    c.onclick = () => b.click();
+    foot.appendChild(c);
+  });
+  box.appendChild(foot);
 }
 function snap() { MERGE.undo.push(MERGE.rows.map(x => ({ l: x.l, r: x.r }))); if (MERGE.undo.length > 100) MERGE.undo.shift(); }
 function clearSel() { MERGE.sel.l.clear(); MERGE.sel.r.clear(); }
 function dropEmpty() { MERGE.rows = MERGE.rows.filter(x => x.l !== null || x.r !== null); }
+const locked = x => MERGE.mode !== "file" && (roLine(x.l) || roLine(x.r));
 function drawBC(focus) {
   let nl = 0, nr = 0, h = `<table class="bct${MERGE.mode === "file" ? " single" : ""}">`;
   MERGE.rows.forEach((x, i) => {
     const sl = MERGE.sel.l.has(i) ? " sel" : "", sr = MERGE.sel.r.has(i) ? " sel" : "";
-    h += `<tr class="${MERGE.mode === "file" ? "" : rowClass(x)}" data-i="${i}">
+    h += `<tr class="${MERGE.mode === "file" ? "" : rowClass(x)}${locked(x) ? " lock" : ""}" data-i="${i}"${locked(x) ? ` title="${ROMSG}"` : ""}>
       <td class="ln${sl}" data-s="l">${x.l !== null ? ++nl : ""}</td>
       <td class="c l${x.l === null ? " gap" : ""}${untrans(x.l) ? " nocp" : ""}${sl}" data-s="l" spellcheck="false"${untrans(x.l) ? ` title="${NOCOPY}"` : ""}>${x.l !== null ? esc(x.l) : ""}</td>
       <td class="mid"></td>
@@ -706,6 +756,7 @@ function drawBC(focus) {
   const body = $("#bcBody");
   body.innerHTML = h;
   const tbl = body.querySelector("table");
+  if (MERGE.ro) return;
   tbl.onmousedown = onBCMouse;
   tbl.oncontextmenu = onBCContext;
   tbl.oninput = e => {
@@ -719,13 +770,13 @@ function drawBC(focus) {
     MERGE._typing = false;
     if (e.target.removeAttribute) e.target.removeAttribute("contenteditable");
     const tr = e.target.closest("tr");
-    if (tr) tr.className = MERGE.mode === "file" ? "" : rowClass(MERGE.rows[+tr.dataset.i]);
+    if (tr) tr.className = MERGE.mode === "file" ? "" : rowClass(MERGE.rows[+tr.dataset.i]) + (locked(MERGE.rows[+tr.dataset.i]) ? " lock" : "");
   });
   tbl.onkeydown = onBCKey;
   tbl.onpaste = onBCPaste;
   tbl.ondblclick = e => {
     const td = e.target.closest("td.c");
-    if (!td || td.classList.contains("gap")) return;
+    if (!td || td.classList.contains("gap") || locked(MERGE.rows[+td.parentNode.dataset.i])) return;
     let at = null;
     if (document.caretRangeFromPoint) {
       const r = document.caretRangeFromPoint(e.clientX, e.clientY);
@@ -828,15 +879,17 @@ document.addEventListener("mousedown", e => { if (!e.target.closest("#ctx")) clo
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeCtx(); });
 function copyToSbc(idx) {
   snap();
-  let skip = 0;
-  idx.forEach(k => { const x = MERGE.rows[k]; if (untrans(x.l)) { if (x.l !== x.r) skip++; } else x.r = x.l; });
+  let skip = 0, ro = 0;
+  idx.forEach(k => { const x = MERGE.rows[k]; if (locked(x)) { if (x.l !== x.r) ro++; } else if (untrans(x.l)) { if (x.l !== x.r) skip++; } else x.r = x.l; });
   dropEmpty(); clearSel(); drawBC();
-  if (skip) alertBox("Not copied", `${skip} line(s): ${NOCOPY}.`);
+  if (skip || ro) alertBox("Not copied", [skip ? `${skip} line(s): ${NOCOPY}.` : "", ro ? `${ro} line(s): ${ROMSG}.` : ""].filter(Boolean).join("<br>"));
 }
 function deleteSbc(idx) {
   snap();
-  idx.forEach(k => { MERGE.rows[k].r = null; });
+  const keep = idx.filter(k => locked(MERGE.rows[k]));
+  idx.forEach(k => { if (!keep.includes(k)) MERGE.rows[k].r = null; });
   dropEmpty(); clearSel(); drawBC();
+  if (keep.length) alertBox("Not deleted", `${keep.length} line(s): ${ROMSG}.`);
 }
 function insertSbc(k) {
   snap();
@@ -862,6 +915,7 @@ function onBCKey(e) {
     let j = i - 1;
     while (j >= 0 && MERGE.rows[j][side] === null) j--;
     e.preventDefault();
+    if (j >= 0 && locked(MERGE.rows[j])) return;
     snap();
     if (j < 0) { if (text === "") { MERGE.rows[i][side] = null; dropEmpty(); drawBC(); } return; }
     const prev = MERGE.rows[j][side];
@@ -878,7 +932,7 @@ function onBCKey(e) {
     e.preventDefault();
     const p = caretPos(td);
     const n = document.querySelector(`#bcBody tr[data-i="${j}"] td.c.${side}`);
-    if (n) editCell(n, p);
+    if (n && !locked(MERGE.rows[j])) editCell(n, p);
   }
 }
 function onBCPaste(e) {
@@ -931,6 +985,7 @@ function renderEditor(rel) {
     if (ok) { EDIT = null; MERGE = null; renderFiles(); renderFile(rel); }
     else { f.work = before; f.dirty = f.work !== (f.orig || ""); }
   };
+  footButtons($("#mergeBox"));
 }
 function editorText() {
   const lines = MERGE.rows.filter(x => x.r !== null).map(x => x.r);
@@ -1175,10 +1230,12 @@ async function saveFile(rel) {
 }
 async function addFile(rel) {
   const f = FILES[rel];
-  const text = keepOut(xformText(f.soc).split("\n")).join("\n");
+  const P = parseCfg(xformText(f.soc)), left = P.secs.filter(s => roSec(s.key));
+  P.secs = P.secs.filter(s => !roSec(s.key));
+  const text = keepOut(serialize(P).split("\n")).join("\n");
   const ws = scan(text.split("\n"), RULES._soc);
   const so = socOnlyFile(rel) ? warnHtml([{ n: 1, text: rel, msg: "SoC-only file by rules" }], "SoC-only file") : "";
-  if (!await confirmBox("Add " + rel + " to the SBC", `${so}${warnHtml(ws, "Contains SoC-specific content")}Tunnel rules applied:<pre>${esc(text)}</pre>
+  if (!await confirmBox("Add " + rel + " to the SBC", `${so}${warnHtml(ws, "Contains SoC-specific content")}${left.length ? `<p>Left out, ${ROMSG}: ${esc(left.map(s => "[" + s.header + "]").join(", "))}</p>` : ""}Tunnel rules applied:<pre>${esc(text)}</pre>
      <p>Note: a new file is used only if a config includes it.</p>`, "Add to SBC", ws.length || so ? "danger" : "primary")) return;
   const r = await doSave(rel, text);
   if (!r) return;
@@ -1602,6 +1659,9 @@ $("#bSettings").onclick = async () => {
     <label class="f">Files / folders to ignore, one per line (* = any name, ** = any folders; hidden .folders are always ignored)</label>
     <textarea id="s_ign" style="min-height:110px">${esc(ignoreList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_ignDef" type="button">Restore defaults</button></div>
+    <label class="f keep"><span class="dot s-ro"></span>Read-only, tunneled mode: what is different on purpose between SoC and SBC. It is shown, but nothing can be copied. One per line: <b>[gcode_macro NAME]</b> or <b>[section]</b> for the whole block, or the text of a single line (* = anything)</label>
+    <textarea id="s_ro" style="min-height:90px">${esc(readonlyList().join("\n"))}</textarea>
+    <div style="text-align:right"><button id="s_roDef" type="button">Restore defaults</button></div>
     <label class="f keep">Creator path = SBC path, one pair per line (tunneled mode: Creator paths are rewritten for the SBC; a line still holding /usr/data or /usr/prog is not copied)</label>
     <textarea id="s_paths" style="min-height:130px">${esc(pathList().map(x => x[0] + "=" + x[1]).join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_pathsDef" type="button">Restore defaults</button></div>
@@ -1610,6 +1670,7 @@ $("#bSettings").onclick = async () => {
     body => {
       body.querySelector("#s_fd").onchange = e => setTextSize(+e.target.value);
       body.querySelector("#s_ignDef").onclick = () => { body.querySelector("#s_ign").value = defaultIgnore().join("\n"); };
+      body.querySelector("#s_roDef").onclick = () => { body.querySelector("#s_ro").value = defaultReadonly().join("\n"); };
       body.querySelector("#s_pathsDef").onclick = () => { body.querySelector("#s_paths").value = defaultPaths().map(x => x[0] + "=" + x[1]).join("\n"); };
     }, async () => {
     const v = { repo: $("#s_repo").value.trim(), ref: $("#s_ref").value.trim(), subdir: $("#s_subdir").value.trim().replace(/^\/+|\/+$/g, ""),
@@ -1617,6 +1678,11 @@ $("#bSettings").onclick = async () => {
     const ign = $("#s_ign").value.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
     if (ign.some(x => /\s|["'`\\]/.test(x))) { await alertBox("Settings", "Ignore list: no spaces or quotes in the patterns."); return false; }
     v.ignore = ign.join(",") === defaultIgnore().join(",") ? "" : ign.join(",");
+    const ro = $("#s_ro").value.split("\n").map(x => x.trim()).filter(Boolean);
+    const badR = ro.find(x => /^\[/.test(x) ? !/^\[[^\]]+\]$/.test(x) : !roNorm(x) || isCmt(x) || /^\*+$/.test(x));
+    if (badR) { await alertBox("Settings", `Read-only list: <b>[section]</b>, or the text of a line (not a comment, not only *):<pre>${esc(badR)}</pre>`); return false; }
+    v.readonly = ro.join("\n") === defaultReadonly().join("\n") ? "" : packReadonly(ro) || "-";
+    if (v.readonly.length > 4000) { await alertBox("Settings", "Read-only list: too long. Use * to join similar entries."); return false; }
     const pl = $("#s_paths").value.split("\n").map(x => x.trim()).filter(Boolean);
     const badP = pl.find(x => !/^[^=\s]+=[^=\s]+$/.test(x) || /[,"'`\\]/.test(x));
     if (badP) { await alertBox("Settings", `Path pairs: one <b>creator=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
@@ -1630,7 +1696,7 @@ $("#bSettings").onclick = async () => {
   });
   if (!ok) { setTextSize(cur); return; }
   try { SETTINGS = await api("/api/settings"); } catch (e) {}
-  applyIgnore(); applyPaths(); MERGE = null;
+  applyIgnore(); applyReadonly(); applyPaths(); MERGE = null;
   if (Object.values(FILES).some(f => f.dirty)) renderFiles(); else await loadAll(false);
   alertBox("Settings", "Saved. Repository or Moonraker changes need <b>Check diff</b>.");
 };
@@ -1675,7 +1741,7 @@ $("#bSaveAll").onclick = saveAll;
 
 /* ---------------- start ---------------- */
 (async () => {
-  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version + " / ui 1.4.2"; } catch (e) {}
+  try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version; } catch (e) {}
   try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);

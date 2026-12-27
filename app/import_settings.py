@@ -8,9 +8,9 @@ import sys
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KEYS = ("repo", "ref", "subdir", "ignore", "override", "paths")
+KEYS = ("repo", "ref", "subdir", "ignore", "override", "paths", "readonly")
 DEFAULTS = {"repo": "FlashForge-C5-Modding-Group/opencreator-fs", "ref": "main", "subdir": "fs/usr/data/config",
-            "ignore": "", "override": "my-printer.cfg", "paths": ""}
+            "ignore": "", "override": "my-printer.cfg", "paths": "", "readonly": ""}
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     try:
         with urllib.request.urlopen("http://%s:%s/api/settings" % (ip, os.environ.get("OC_CS_OTHER_PORT") or 8791), timeout=10) as r:
             theirs = json.load(r)
-        new = {k: str(theirs[k]) for k in KEYS}
+        new = {k: str(theirs.get(k, "")) if k == "readonly" else str(theirs[k]) for k in KEYS}
         if any("\n" in v or "\r" in v for v in new.values()):
             return
         key = bool(theirs.get("apikey"))
