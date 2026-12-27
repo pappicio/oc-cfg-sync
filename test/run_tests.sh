@@ -40,6 +40,15 @@ d = sys.argv[1]
 p = os.path.join(d, "printer.macro.cfg"); open(p, "a").write("\n[include extra/test-del.cfg]\n")
 p = os.path.join(d, "KAMP_LiTE/KAMP_Settings.cfg"); open(p, "a").write("\n[include ../extra/test-del.cfg]\n")
 PY
+# a macro that is shorter on the SBC, whatever the upstream files say today: lines found on the left only
+python3 - sbcroot/printer.mesh.cfg <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read().split("\n")
+i = next(k for k, l in enumerate(s) if l.strip() == "[gcode_macro BED_MESH_CALIBRATE]")
+i = next(k for k in range(i, len(s)) if s[k].startswith("gcode:")) + 2
+del s[i:i + 5]
+open(p, "w").write("\n".join(s))
+PY
 mkdir -p sbcroot/.opencreator-updater/base && echo "[b]" > sbcroot/.opencreator-updater/base/printer.cfg
 
 api="api/repos/FlashForge-C5-Modding-Group/opencreator-fs/git/trees"

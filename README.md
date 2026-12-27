@@ -56,6 +56,13 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
 
 ---
 
+## Printer or SBC?
+
+There is a version for the SBC too, [oc-tunneled-cfg-sync](https://github.com/pappicio/oc-tunneled-cfg-sync): same page, same
+source (opencreator-fs), same backups. One is enough: if an SBC is found the installer asks **here or on the SBC**, and it stops if
+the other one is already installed. Its settings are copied first if there are none here (not the API key, nor a customized
+`rules.json`).
+
 ## Requirements
 
 - Creator 5 / 5 Pro with OpenCreator and the OpenCreator plugin manager (`oc-plugin`).
