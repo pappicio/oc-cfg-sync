@@ -23,7 +23,7 @@
     ],
     [
       "/usr/data/opencreator/moonraker/",
-      "$HOME/moonraker/moonraker/components/"
+      "$HOME/opencreator-tunnel/pi/moonraker/"
     ],
     [
       "/usr/data/opencreator/klipper/config",
