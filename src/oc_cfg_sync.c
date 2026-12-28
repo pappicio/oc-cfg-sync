@@ -36,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.5.0"
+#define VERSION     "1.5.1"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
 #define TMP         "/tmp/oc-cfg-sync"
@@ -468,9 +468,10 @@ static void list_free(list_t *l)
     l->n = 0;
 }
 
+/* api-server/ (printer) and mode-monitor/ (SBC): sections of the plugins, never the same on the two machines */
 static int hidden(const char *rel)
 {
-    return rel[0] == '.' || strstr(rel, "/.") != NULL;
+    return rel[0] == '.' || strstr(rel, "/.") != NULL || !strncmp(rel, "api-server/", 11) || !strncmp(rel, "mode-monitor/", 13);
 }
 
 static void soc_cb(const char *path, void *ctx)
