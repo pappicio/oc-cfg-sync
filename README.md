@@ -12,9 +12,12 @@ Think of it as a small **Beyond Compare for Klipper configs**:
 - it compares the two configurations **file by file** and **section by section / macro by macro** (`[stepper_x]`, `[gcode_macro START_PRINT]`, `[include ...]`, ...);
 - it knows the **differences that the tunnel needs** (paths, MCU serial ports, the remote beeper, ...) and does not report them as real differences;
 - it lets you copy **single lines, groups of lines, whole sections or whole files** from the SoC version to the SBC, edit any line by hand, and **always asks for confirmation** before writing;
-- every write to the SBC is **backed up first**, and backups can be viewed and restored from the page.
+- every write is **backed up first**, and backups can be viewed and restored from the page.
 
-The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the other way.
+It also compares **the printer and the SBC with each other**, in both directions, calibrations included: see [The two sides](#the-two-sides).
+
+In the rest of this manual the left side is called SoC and the right side SBC, as when the repository is compared with a tunneled
+printer. With other sides the page shows their names.
 
 ---
 
@@ -23,6 +26,8 @@ The SoC side is **read-only**: changes only ever go **SoC → SBC**, never the o
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Opening the page](#opening-the-page)
+- [The two sides](#the-two-sides)
+- [Backups and .conflict files](#backups-and-conflict-files)
 - [Quick start](#quick-start)
 - [The page](#the-page)
   - [Header](#header)
@@ -110,19 +115,48 @@ The header shows the version of the daemon.
 
 ---
 
-## Tunneled or SoC: what is compared
+## The two sides
 
-The plugin decides by itself at every **Check diff**, with the same test oc-plugin uses: the tunnel script
-`/usr/data/opencreator/tunneled/tunneled.sh` **executable** means the printer is in tunneled mode.
+Two menus at the top choose what is compared. The **left** side is read, the **right** side is written.
 
-| mode | compared with the repo | through | rules |
-| --- | --- | --- | --- |
-| **Tunneled** (badge "Tunneled: compares with the SBC") | the SBC's Klipper config | the SBC's Moonraker (Settings) | tunnel rules from `rules.json`: paths, MCU serials, remote beeper, SoC-only / SBC-only sections |
-| **SoC** (badge "SoC: compares with the Creator") | the Creator's own config (`/usr/data/opencreator/klipper/config/`) | the Creator's Moonraker (127.0.0.1:7125) | none: same paths, same MCUs, local beeper, so files are compared 1:1 (ignored files still apply) |
+| Left | Right | How |
+|---|---|---|
+| **Repo** (opencreator-fs on GitHub) | **SBC** | with the tunnel rules: paths, serial ports, beeper |
+| **Repo** | **SoC** (the printer) | 1:1 |
+| **SoC** | **SBC** | with the tunnel rules |
+| **SBC** | **SoC** | with the same rules, read backwards |
 
-Everything else is the same in both modes: compare view, editing, my-printer.cfg, saving with backups, config
-check, restart. In SoC mode the page says *Creator* where it says *SBC* in tunneled mode. Switching mode on the
-printer needs no restart of the plugin: the next **Check diff** follows it.
+The page starts from Repo to the machine that runs Klipper now, and the choice stays until the tab is closed. The repository is only
+read. A line whose path has no equivalent on the other machine is marked, and never copied.
+
+- **Invert** swaps the two sides. The file that is open stays open.
+- **Copy file to ... &rarr;** copies a whole file, except what is different on purpose. It asks before deleting what is only on the right
+  and before copying calibrations.
+- **&larr; Copy file to ...** does the same the other way: it inverts the sides, then copies that file.
+
+**Calibrations.** Between SoC and SBC, `printer.cfg` also shows the `SAVE_CONFIG` block, one row for each section (`[extruder]`,
+`[probe]`, `[bed_mesh default]`...), and each one can be copied. **Compare Calibrations**, after Check diff, goes
+straight there. Those of the repository are not of your printer: they are never copied.
+After saving calibrations on the machine that runs Klipper, restart Klipper at once: it still has the old values in memory, and a
+`SAVE_CONFIG` before the restart writes them back.
+
+**The machine that is not running Klipper** can be compared and written too. This printer is read and written directly in its folder
+(`/usr/data/opencreator/klipper/config/`), so its Moonraker may be off. The SBC is reached through its Moonraker, which must be on.
+What is written on the machine that is not in use is read when the printer goes to that mode.
+
+A write is refused while the machine that runs Klipper is printing, and when a file has changed since the last **Check diff**.
+
+## Backups and .conflict files
+
+**Backups** shows what is on the machine of the right side. When Klipper restarts and works, the page offers to open it.
+
+| What | Deleted with |
+|---|---|
+| backups made by this plugin | one date at a time, or all of them |
+| `*.conflict`: an update that OpenCreator could not merge with your changes | one button; your files stay as they are, without that update |
+| `*.mine`, `*.before-save-fix`: your own version of a file, kept by the OpenCreator updater | another button: check first that you do not need them |
+
+Nothing is deleted by itself, and every button asks first. What is deleted cannot be recovered.
 
 ## Quick start
 
@@ -144,10 +178,12 @@ Nothing is written to the SBC before step 6.
 
 | Control | What it does |
 |---|---|
-| **Check diff** | Downloads the SoC config from GitHub and the SBC config through Moonraker, then compares everything. If some files have unsaved changes, it asks before discarding them. |
+| **Left / right menus, Invert** | What is compared, see [The two sides](#the-two-sides). |
+| **Compare Calibrations** | Between SoC and SBC only: opens `printer.cfg` at its calibrations. |
+| **Check diff** | Downloads the two sides, then compares everything. If some files have unsaved changes, it asks before discarding them. |
 | **comments don't count as differences** | When ticked, a section that differs only in comments (lines starting with `#` or `;`, and inline comments) is shown as *differs only in comments* instead of *different*. |
 | Source / target | `SoC: owner/repo@branch/folder → SBC: Moonraker URL` |
-| **Backups** | Lists the backups made on the SBC, with View and Restore. |
+| **Backups** | The backups and the `.conflict` files of the right side: View, Restore, Delete. |
 | **Check config** | Checks the SBC configuration as Klipper reads it, see [Config check](#config-check-and-safe-restart). |
 | **Restart Klipper** | Config check first, then restart, then follows Klipper's state; on error shows where and why, and can restore this session's changes. |
 | **Settings** | Text size, ignore list, repository, Moonraker URL, API key. |
@@ -169,7 +205,7 @@ A dot after the name means the file has changes not yet saved to the SBC.
 For a file present on both sides, every section and macro is listed once, in SoC order. Sections found only on the SBC are placed right after the SBC section that precedes them. Extra rows:
 
 - **(top of file)**: lines before the first section, when they differ;
-- **SAVE_CONFIG block**: the SBC's calibration block (`#*# <--- SAVE_CONFIG --->` to the end of the file). It is shown for information and is **never** compared, copied or changed.
+- **SAVE_CONFIG block**: the SBC's calibration block (`#*# <--- SAVE_CONFIG --->` to the end of the file). With the repository on the left it is shown for information and never changed; between SoC and SBC it is compared section by section.
 
 Comment lines directly above a section header (after a blank line) belong to that section and move with it.
 
@@ -325,8 +361,8 @@ Every SBC file can be edited directly:
 
 **Save to SBC...** (top right of a file, enabled when the file has unsaved changes) opens a summary of every change in the file (`-` line now on the SBC, `+` new line, a few lines of context) plus the [warnings](#warnings) about the new lines. On **Save to SBC**:
 
-1. the current SBC file (as downloaded by the last Check diff) is uploaded to the [backup folder](#backups-and-restore);
-2. the new file is uploaded through Moonraker;
+1. the file is read again; if it has changed since the last Check diff nothing is written, otherwise it is copied to the [backup folder](#backups-and-restore);
+2. the new file is written;
 3. the page shows the backup name.
 
 Klipper is **not** restarted: use **Restart Klipper** when all files are done.
@@ -388,7 +424,7 @@ The `.bak` extension keeps Klipper from ever including them. The folder is visib
 - **View** shows the backup;
 - **Restore...** shows what would change against the current SBC file and, after confirmation, puts the backup back (the current file is backed up first, so a restore can be undone too).
 
-Backups are never deleted by the plugin; remove old ones from Mainsail/Fluidd when you like.
+Nothing is deleted by itself: see [Backups and .conflict files](#backups-and-conflict-files).
 
 ---
 
@@ -514,11 +550,12 @@ Pattern syntax: `*` any name (one folder level), `**` any number of folders, `?`
 ```
  browser  ───────── HTTP :8791 ─────────  oc-cfg-sync (C, on the Creator)
  (index.html: parse, rules,                   │  /opt/bin/curl
-  compare, merge, confirm)                    ├── GitHub API + raw.githubusercontent.com → /tmp/oc-cfg-sync/soc
+  compare, merge, confirm)                    ├── GitHub API + raw.githubusercontent.com → /tmp/oc-cfg-sync/repo
+                                              ├── config folder of this printer ⇄ /tmp/oc-cfg-sync/soc
                                               └── SBC Moonraker /server/files (root=config) ⇄ /tmp/oc-cfg-sync/sbc
 ```
 
-- **Daemon** (`src/oc_cfg_sync.c`, static C, single process, ~600 KB binary, **~740 kB RAM** measured on a Creator 5 Pro, `VmRSS` = `VmHWM`): serves the page and moves files. **Check diff** makes one GitHub API call for the file list (`git/trees/<branch>?recursive=1`) and then downloads each `.cfg` from `raw.githubusercontent.com`; it lists and downloads the SBC files through Moonraker. Saves, deletes, backups and restarts go through Moonraker too. A failed download never replaces the previous good copy.
+- **Daemon** (`src/oc_cfg_sync.c`, static C, single process, ~600 KB binary, **~740 kB RAM** measured on a Creator 5 Pro, `VmRSS` = `VmHWM`): serves the page and moves files. **Check diff** makes one GitHub API call for the file list (`git/trees/<branch>?recursive=1`) and then downloads each `.cfg` from `raw.githubusercontent.com`; it lists and downloads the SBC files through Moonraker. Saves, deletes, backups and restarts go through Moonraker too. 
 - **Page** (`web/index.html`, no external libraries): parsing into sections, rules, statuses, alignment (LCS diff), merge and every confirmation run in the browser, so the daemon uses almost no RAM or CPU on the printer.
 
 ---
@@ -529,7 +566,7 @@ Pattern syntax: `*` any name (one folder level), `**` any number of folders, `?`
 |---|---|
 | Creator `/usr/data/opencreator/plugins/oc-cfg-sync/` | The plugin (daemon, page, rules). |
 | Creator `/usr/data/opencreator/plugins/.data/oc-cfg-sync/` | `settings.conf`, optional custom `rules.json`. |
-| Creator `/tmp/oc-cfg-sync/` | Downloaded copies (`soc/`, `sbc/`), lists. RAM, gone at reboot; Check diff refills it. |
+| Creator `/tmp/oc-cfg-sync/` | Downloaded copies (`repo/`, `soc/`, `sbc/`). RAM, emptied when the daemon starts; Check diff refills it. |
 | Creator `/tmp/oc-plugin-oc-cfg-sync-oc-cfg-sync.log` | Daemon log (`oc-plugin logs oc-cfg-sync`). |
 | SBC `~/printer_data/config/` | The files you save. |
 | SBC `~/printer_data/config/oc-cfg-sync-backup/` | Backups. |
@@ -543,13 +580,14 @@ Used by the page; handy for scripts.
 | Method | Path | |
 |---|---|---|
 | GET | `/` | The page. |
-| POST | `/api/fetch` | Check diff: download both sides, return the lists. |
-| GET | `/api/list` | Lists from the last Check diff (`soc`, `sbc`, `backups`, `source`, `moonraker`, `error`). |
-| GET | `/api/file?side=soc\|sbc&path=REL` | A downloaded file. |
-| GET | `/api/sbc_get?path=REL` | A file read live from the SBC (backups). |
-| POST | `/api/save?path=REL` | Body = new content. Backup, then upload. Returns `backup`. |
-| POST | `/api/delete?path=REL` | Backup, then delete on the SBC. |
-| GET | `/api/state` | Printer state from the SBC (`print_stats`). |
+| POST | `/api/fetch?left=repo\|soc\|sbc&right=soc\|sbc[&cached=1]` | Check diff: download both sides (`cached`: only what is not here yet), return the lists. |
+| GET | `/api/list?left=&right=` | Lists from the last Check diff (`left`, `right`, `backups`, `leftovers`, `source_left`, `source_right`, `error`). |
+| GET | `/api/file?side=repo\|soc\|sbc&path=REL` | A downloaded file. |
+| GET | `/api/get?side=soc\|sbc&path=REL` | A file as it is now (backups, conflicts). |
+| POST | `/api/save?side=soc\|sbc&path=REL` | Body = new content. Backup, then write. Returns `backup`. 409 if the file has changed since the last check, or during a print on the machine in use. |
+| POST | `/api/delete?side=soc\|sbc&path=REL` | Backup, then delete. |
+| POST | `/api/clean?side=soc\|sbc&what=backups\|conflict\|mine[&date=]` | Deletes for good the backups (all, or of a date) or the files left by the OpenCreator updater. |
+| GET | `/api/state` | Printer state from the machine that runs Klipper (`print_stats`). |
 | GET | `/api/mr?what=server_info\|printer_info` | Moonraker `/server/info` (`klippy_state`) or `/printer/info` (`state_message`), for the restart check. |
 | POST | `/api/restart[?force=1]` | Klipper restart (409 while printing without `force`). |
 | GET | `/api/rules` | Effective `rules.json`. |
@@ -560,7 +598,7 @@ Used by the page; handy for scripts.
 ## Security notes
 
 - The page has no login, like the other OpenCreator pages: keep it on your LAN.
-- Paths are checked by the daemon: only plain relative names (`a-z A-Z 0-9 . _ - + /`), no `..`, only `.cfg` files can be written or deleted, nothing can be written into the backup folder.
+- Paths are checked by the daemon: only plain relative names (`a-z A-Z 0-9 . _ - + /`), no `..`, only `.cfg` files can be written; on the printer never through a link that leaves the config folder. **Backups** deletes only backups, `.conflict`, `.mine` and `.before-save-fix`.
 - `curl` is started directly (no shell), so file names and settings cannot inject commands.
 - The API key is stored on the printer and never sent back to the page.
 
@@ -608,7 +646,7 @@ It needs `git`, `gcc`, `curl`, `python3`, Playwright (`pip install playwright`) 
 | `GitHub ... (HTTP 0)` | No internet or no Entware `curl`/`ca-bundle` on the printer. |
 | `Moonraker ...: file list failed (HTTP 0, not reachable)` | Wrong Moonraker URL or SBC off. Set it in Settings, or run `oc-plugin moonraker --find`. |
 | `HTTP 401` | The SBC's Moonraker wants an API key: set it in Settings. |
-| The Creator compares with itself | The printer is not tunneled: set the SBC Moonraker URL in Settings. |
+| The SBC is not found | Set its Moonraker URL in Settings. |
 | A file I don't care about is listed | Add it to the ignore list in Settings. |
 | Restart refused | The printer is printing or paused. |
 

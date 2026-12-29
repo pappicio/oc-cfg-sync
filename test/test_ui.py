@@ -81,19 +81,19 @@ async def main():
         check("spaces, quotes, commas survive the save", await pg.evaluate(SETTINGS) == ["[gcode_macro _oc_first*]", "respond type=command msg=\"action:prompt_text it's, 100% *\""])
         check("wildcard, any case", await pg.locator("table.sec tr", has_text="[gcode_macro _OC_FIRST_SETUP]").locator(".s-ro").count() == 1)
         T = """(a => { const keep = [RO, FILES['t.cfg']]; SETTINGS.readonly = packReadonly(a[0]); applyReadonly();
-          FILES['t.cfg'] = { soc: a[1], orig: a[2], work: a[2] }; const st = analyze('t.cfg').rows.map(r => r.st); delete FILES['t.cfg']; return st; })"""
+          FILES['t.cfg'] = { left: a[1], orig: a[2], work: a[2] }; const st = analyze('t.cfg').rows.map(r => r.st); delete FILES['t.cfg']; return st; })"""
         A, B = "[fan]\npin: PA1\nspeed: 1\n", "[fan]\npin: PB7\nspeed: 1\n"
         check("line: only that one differs", await pg.evaluate(T, [["pin: P*"], A, B]) == ["ro"])
         check("line: another one differs too", await pg.evaluate(T, [["pin: P*"], A, B.replace("1", "2")]) == ["diff"])
         check("a longer name is not caught", await pg.evaluate(T, [["[fan]"], A.replace("fan", "fan_x"), B.replace("fan", "fan_x")]) == ["diff"])
         r2 = await pg.evaluate("""() => { SETTINGS.readonly = packReadonly(['pin: P*']); applyReadonly();
-          CUR = 't.cfg'; FILES['t.cfg'] = { soc: '[fan]\\npin: PA1\\nspeed: 1\\n', orig: '[fan]\\npin: PB7\\nspeed: 2\\n', work: '[fan]\\npin: PB7\\nspeed: 2\\n' };
+          CUR = 't.cfg'; FILES['t.cfg'] = { left: '[fan]\\npin: PA1\\nspeed: 1\\n', orig: '[fan]\\npin: PB7\\nspeed: 2\\n', work: '[fan]\\npin: PB7\\nspeed: 2\\n' };
           OPEN = 'fan'; renderFiles(); renderFile('t.cfg'); const acts = [...document.querySelectorAll('table.sec button[data-a]')].map(b => b.textContent);
           document.querySelector('#mergeBox [data-foot=bcAll]').click(); const out = MERGE.rows.map(x => x.r); document.querySelectorAll('.modal-bg').forEach(m => m.remove());
-          deleteSbc([1]); const after = MERGE.rows.map(x => x.r); document.querySelectorAll('.modal-bg').forEach(m => m.remove());
+          deleteRight([1]); const after = MERGE.rows.map(x => x.r); document.querySelectorAll('.modal-bg').forEach(m => m.remove());
           const lock = document.querySelectorAll('#bcBody tr.lock').length; delete FILES['t.cfg']; CUR = null; OPEN = null; MERGE = null; return [acts, out, after, lock]; }""")
         check("line: not copied, not deleted, no Replace; the rest is copied", r2 == [["Compare"], ["[fan]", "pin: PB7", "speed: 1"], ["[fan]", "pin: PB7", "speed: 1"], 1])
-        check("SoC mode: the list is off", await pg.evaluate("() => { MODE = 'soc'; applyReadonly(); const n = RO.secs.length + RO.lines.length; MODE = 'tunneled'; applyReadonly(); return n; }") == 0)
+        check("SoC mode: the list is off", await pg.evaluate("() => { DIR = 'same'; applyReadonly(); const n = RO.secs.length + RO.lines.length; DIR = 'fwd'; applyReadonly(); return n; }") == 0)
         await pg.click("#bSettings"); await pg.wait_for_selector("#s_ro"); await pg.fill("#s_ro", "")
         await pg.click(".modal-bg .mf button.primary"); await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
         check("empty list: nothing is read-only", await pg.evaluate(SETTINGS) == [] and await pg.locator("#files .s-ro").count() == 0)
@@ -254,8 +254,8 @@ async def override_tests(pg):
 
     await pg.click('#files .f[data-rel="printer.cfg"]')
     st = await pg.locator("table.sec tr", has_text="include my-printer.cfg").inner_text()
-    check("include rows are SBC-only by rules", "SBC-only (rules)" in st and
-          "SBC-only (rules)" in await pg.locator("table.sec tr", has_text="include plugins/*.cfg").inner_text())
+    check("include rows are SBC-only by rules", "SBC only (rules)" in st and
+          "SBC only (rules)" in await pg.locator("table.sec tr", has_text="include plugins/*.cfg").inner_text())
     # compare [extruder] in printer.cfg, change max_temp, add a calibration option, save to override
     row = pg.locator("table.sec tr").filter(has=pg.locator("td.name", has_text=re.compile(r"^\s*\[extruder\]")))
     await row.locator('button[data-a="cmp"]').click()

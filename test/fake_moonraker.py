@@ -56,6 +56,10 @@ class H(BaseHTTPRequestHandler):
         self.send(404, "{}")
     def do_DELETE(self):
         u = urlparse(self.path)
+        if u.path == "/server/files/directory":
+            p = os.path.join(ROOT, parse_qs(u.query)["path"][0][len("config/"):])
+            if os.path.isdir(p): shutil.rmtree(p); return self.send(200, "{}")
+            return self.send(404, "{}")
         p = os.path.join(ROOT, unquote(u.path[len("/server/files/config/"):]))
         if os.path.isfile(p): os.remove(p); return self.send(200, "{}")
         self.send(404, "{}")

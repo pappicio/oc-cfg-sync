@@ -1,27 +1,26 @@
 /*
- * oc-cfg-sync: compare/align the SBC's Klipper config with the SoC config from GitHub.
+ * oc-cfg-sync: compares and aligns the Klipper configs of the OpenCreator repository (GitHub), of the printer (SoC) and of the SBC,
+ * two at a time: a left side that is read, and a right side that is written.
  *
- * Small native daemon for the Creator 5 (oc-plugin startup item). It only moves files:
- *   - downloads <repo>/<subdir>/ *.cfg from GitHub into /tmp/oc-cfg-sync/soc   (via /opt/bin/curl)
- *   - downloads the SBC's config/ *.cfg through Moonraker into /tmp/oc-cfg-sync/sbc
- *   - uploads / deletes SBC files through Moonraker, backing them up first
- *     (config/oc-cfg-sync-backup/<date>/<file>.bak on the SBC)
- * Parsing, rules, section compare and merge run in the browser (web/index.html).
+ * Small native daemon for the Creator 5 (oc-plugin startup item). It only moves files, through /tmp/oc-cfg-sync/{repo,soc,sbc}:
+ *   repo   <repo>/<subdir>/ *.cfg from GitHub (/opt/bin/curl), never written
+ *   soc    the config folder of this printer, read and written directly: it works also in tunneled mode, with its Moonraker off
+ *   sbc    the config folder of the SBC, through its Moonraker
+ * Every write makes a backup first, next to the files (config/oc-cfg-sync-backup/<date>/<file>.bak).
+ * Parsing, rules, section compare and merge run in the browser (web/index.html), the same page of oc-tunneled-cfg-sync.
  *
  *   oc-cfg-sync [--port N] [--dir PLUGIN_DIR]
  *
- * Settings: $OC_PLUGIN_DATA/settings.conf (key=value): repo, ref, subdir, moonraker, apikey.
- * Moonraker defaults to $OC_MOONRAKER_URL (the SBC's Moonraker on a tunneled printer).
- *
- * Target: decided at every check by the tunnel marker, like oc-plugin does (tunneled.sh executable =
- * tunneled). Tunneled: the SBC's config, through its Moonraker (setting "moonraker"). SoC: the Creator's own
- * config, through its local Moonraker (127.0.0.1:7125); the page then compares 1:1, without tunnel rules.
+ * Settings: $OC_PLUGIN_DATA/settings.conf (key=value). The machine that runs Klipper now (state, restart) is told by the tunnel
+ * marker, like oc-plugin does: tunneled.sh executable = the SBC.
  *
  * This file may be distributed under the terms of the GNU GPLv3 license.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -36,14 +35,17 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.5.1"
+#define VERSION     "1.6.0"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
+#define SOC_CONFIG  "/usr/data/opencreator/klipper/config"
+#define MOON_FILE   "/usr/data/opencreator/plugins/.moonraker-url"   /* oc-plugin: the Moonraker of the SBC */
 #define TMP         "/tmp/oc-cfg-sync"
 #define BACKUP_DIR  "oc-cfg-sync-backup"
 #define MAX_HEADER  16384
 #define MAX_BODY    (4 * 1024 * 1024)
 #define MAX_FILES   512
+#define MAX_OTHERS  20000
 
 static const char *CURL_CANDIDATES[] = { "/opt/bin/curl", "/usr/bin/curl", "/bin/curl", NULL };
 static const char *g_curl;
@@ -330,23 +332,61 @@ static int is_tunneled(void)
     return access(m && *m ? m : TUNNEL_MARK, X_OK) == 0;
 }
 
-/* the Moonraker whose config is compared: the SBC's when tunneled, the Creator's own in SoC mode */
+static int own_moonraker(const char *url)
+{
+    return !strncmp(url, "http://127.0.0.1:7125", 21) || !strncmp(url, "http://localhost:7125", 21);
+}
+
+/* The Moonraker of the SBC: Settings, else what oc-plugin knows, else (search) looked for on the network. "" if not found. In SoC
+ * mode oc-plugin gives the one of the printer: not good here. */
+static const char *sbc_moonraker(int search)
+{
+    static char found[256];
+    const char *env = getenv("OC_MOONRAKER_URL");
+    char *data;
+    if (S.moonraker[0] && !own_moonraker(S.moonraker))
+        return S.moonraker;
+    if (env && *env && !own_moonraker(env))
+        return env;
+    if ((data = read_file(MOON_FILE, NULL))) {
+        data[strcspn(data, "\r\n ")] = 0;
+        if (!strncmp(data, "http", 4) && !own_moonraker(data))
+            snprintf(found, sizeof found, "%s", data);
+        free(data);
+    }
+    if (!found[0] && search) {
+        char script[600], ip[64];
+        char *argv[] = { "/usr/data/python-hf/bin/python3", "-I", script, "find", NULL };
+        if (access(argv[0], X_OK) < 0)
+            argv[0] = "/usr/prog/Python-3.8.2/bin/python3";
+        snprintf(script, sizeof script, "%s/scripts/oc_other.py", g_dir);
+        if (run_capture(argv, ip, sizeof ip, 30) == 0) {
+            ip[strcspn(ip, "\r\n ")] = 0;
+            if (ip[0])
+                snprintf(found, sizeof found, "http://%s:7125", ip);
+        }
+    }
+    return found;
+}
+
+/* the Moonraker of the machine that runs Klipper now */
 static const char *target_moonraker(void)
 {
     const char *soc = getenv("OC_CFG_SOC_MOONRAKER");   /* tests */
-    if (is_tunneled()) return S.moonraker;
+    if (is_tunneled()) return sbc_moonraker(0);
     return soc && *soc ? soc : SOC_MOON;
 }
 
-static void moonraker_url(char *out, size_t sz, const char *path)
+static void url_of(char *out, size_t sz, const char *base, const char *path, const char *rel)
 {
     size_t n;
-    snprintf(out, sz, "%s", target_moonraker());
+    snprintf(out, sz, "%s", base);
     n = strlen(out);
     while (n && out[n - 1] == '/')
         out[--n] = 0;
-    snprintf(out + n, sz - n, "%s", path);
+    snprintf(out + n, sz - n, "%s%s", path, rel);
 }
+static void moonraker_url(char *out, size_t sz, const char *path) { url_of(out, sz, target_moonraker(), path, ""); }
 
 /* ---- settings ----------------------------------------------------------------------- */
 
@@ -355,12 +395,11 @@ static void settings_path(char *out, size_t sz) { snprintf(out, sz, "%s/settings
 static void load_settings(void)
 {
     char path[600], line[4400];
-    const char *env = getenv("OC_MOONRAKER_URL");
     FILE *f;
     snprintf(S.repo, sizeof S.repo, "FlashForge-C5-Modding-Group/opencreator-fs");
     snprintf(S.ref, sizeof S.ref, "main");
     snprintf(S.subdir, sizeof S.subdir, "fs/usr/data/config");
-    snprintf(S.moonraker, sizeof S.moonraker, "%s", env && *env ? env : "http://127.0.0.1:7125");
+    S.moonraker[0] = 0;
     S.apikey[0] = 0;
     S.ignore[0] = 0;
     S.paths[0] = 0;
@@ -458,14 +497,25 @@ static void each_path(const char *json, int blob_only, void (*cb)(const char *, 
     }
 }
 
-typedef struct { char *items[MAX_FILES]; int n; const char *prefix; int backups; } list_t;
+typedef struct { char **items; int n, cap; const char *prefix; } list_t;
+
+static void list_push(list_t *l, const char *s)
+{
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->items = realloc(l->items, (size_t)l->cap * sizeof *l->items);
+    }
+    l->items[l->n++] = strdup(s);
+}
 
 static void list_free(list_t *l)
 {
     int i;
     for (i = 0; i < l->n; i++)
         free(l->items[i]);
-    l->n = 0;
+    free(l->items);
+    l->items = NULL;
+    l->n = l->cap = 0;
 }
 
 /* api-server/ (printer) and mode-monitor/ (SBC): sections of the plugins, never the same on the two machines */
@@ -474,7 +524,7 @@ static int hidden(const char *rel)
     return rel[0] == '.' || strstr(rel, "/.") != NULL || !strncmp(rel, "api-server/", 11) || !strncmp(rel, "mode-monitor/", 13);
 }
 
-static void soc_cb(const char *path, void *ctx)
+static void repo_cb(const char *path, void *ctx)
 {
     list_t *l = ctx;
     size_t pl = strlen(l->prefix);
@@ -484,58 +534,22 @@ static void soc_cb(const char *path, void *ctx)
     rel = path + pl + 1;
     if (!ends_with(rel, ".cfg") || !safe_rel(rel) || hidden(rel) || l->n >= MAX_FILES)
         return;
-    l->items[l->n++] = strdup(rel);
+    list_push(l, rel);
 }
 
-static void sbc_cb(const char *path, void *ctx)
+/* which: 0 all, 1 only the backups, 2 all but the backups */
+static void json_list(buf_t *b, const char *key, list_t *l, int which)
 {
-    list_t *l = ctx;
-    int is_backup = strncmp(path, BACKUP_DIR "/", sizeof BACKUP_DIR) == 0;
-    if (!safe_rel(path) || l->n >= MAX_FILES)
-        return;
-    if (!l->backups && hidden(path))
-        return;
-    if (l->backups ? (!is_backup || !ends_with(path, ".bak")) : (is_backup || !ends_with(path, ".cfg")))
-        return;
-    l->items[l->n++] = strdup(path);
-}
-
-static void save_list(const char *name, list_t *l)
-{
-    char path[256];
-    buf_t b = { 0 };
-    int i;
-    snprintf(path, sizeof path, TMP "/%s", name);
-    for (i = 0; i < l->n; i++) {
-        b_str(&b, l->items[i]);
-        b_str(&b, "\n");
-    }
-    write_file(path, b.s ? b.s : "", b.n);
-    free(b.s);
-}
-
-static void load_list(const char *name, list_t *l)
-{
-    char path[256], *data, *line, *save = NULL;
-    snprintf(path, sizeof path, TMP "/%s", name);
-    l->n = 0;
-    data = read_file(path, NULL);
-    if (!data)
-        return;
-    for (line = strtok_r(data, "\n", &save); line && l->n < MAX_FILES; line = strtok_r(NULL, "\n", &save))
-        if (*line)
-            l->items[l->n++] = strdup(line);
-    free(data);
-}
-
-static void json_list(buf_t *b, const char *key, list_t *l)
-{
-    int i;
+    int i, first = 1;
     b_json_str(b, key);
     b_str(b, ":[");
     for (i = 0; i < l->n; i++) {
-        if (i)
+        int bak = !strncmp(l->items[i], BACKUP_DIR "/", sizeof BACKUP_DIR);
+        if ((which == 1 && !bak) || (which == 2 && bak))
+            continue;
+        if (!first)
             b_str(b, ",");
+        first = 0;
         b_json_str(b, l->items[i]);
     }
     b_str(b, "]");
@@ -548,129 +562,191 @@ static void rm_rf(const char *path)
     run_capture(argv, out, sizeof out, 30);
 }
 
-/* ---- fetching ----------------------------------------------------------------------- */
+/* ---- the three sides ------------------------------------------------------------------- */
 
-static void fetch_soc(buf_t *err, list_t *soc)
+enum { REPO, SOC, SBC, NSIDES };
+static const char *SIDE[NSIDES] = { "repo", "soc", "sbc" }, *NAME[NSIDES] = { "Repo", "SoC", "SBC" };
+
+/* what was downloaded at the last check: files, others (backups and what the updater of OpenCreator left), where from */
+static struct { int loaded; list_t files, others; char source[700]; } D[NSIDES];
+
+static int is_leftover(const char *p)       /* 1: .conflict, 2: a copy of the user's file */
 {
-    char url[700], out[700], *json;
-    int code, i, ok = 0;
-    list_t found = { .prefix = S.subdir };
-    const char *api = getenv("OC_GITHUB_API");   /* test override only */
-    snprintf(url, sizeof url, "%s/repos/%s/git/trees/%s?recursive=1", api && *api ? api : "https://api.github.com",
-             S.repo, S.ref);
-    code = curl_req(M_GET, url, TMP "/tree.json", NULL, 0, 60);
-    if (code != 200) {
-        b_fmt(err, "GitHub file list failed (HTTP %d, %s@%s)", code, S.repo, S.ref);
-        return;
-    }
-    json = read_file(TMP "/tree.json", NULL);
-    if (!json) {
-        b_str(err, "cannot read GitHub file list");
-        return;
-    }
-    each_path(json, 1, soc_cb, &found);
-    free(json);
-    if (!found.n) {
-        b_fmt(err, "no .cfg under %s in %s@%s", S.subdir, S.repo, S.ref);
-        return;
-    }
-    rm_rf(TMP "/soc.new");
-    for (i = 0; i < found.n; i++) {
-        snprintf(url, sizeof url, "https://raw.githubusercontent.com/%s/%s/%s/%s", S.repo, S.ref, S.subdir,
-                 found.items[i]);
-        snprintf(out, sizeof out, TMP "/soc.new/%s", found.items[i]);
-        code = curl_req(M_GET, url, out, NULL, 0, 60);
-        if (code != 200) {
-            b_fmt(err, "%sdownload %s failed (HTTP %d)", err->n ? "; " : "", found.items[i], code);
-            continue;
-        }
-        ok++;
-    }
-    if (ok == found.n) {
-        rm_rf(TMP "/soc");
-        rename(TMP "/soc.new", TMP "/soc");
-        list_free(soc);
-        *soc = found;
-        soc->prefix = NULL;
-        save_list("soc.txt", soc);
-        logmsg("SoC: %d files from %s@%s", ok, S.repo, S.ref);
-    } else {
-        rm_rf(TMP "/soc.new");
-        list_free(&found);
-    }
+    return ends_with(p, ".conflict") ? 1 : ends_with(p, ".mine") || ends_with(p, ".before-save-fix") ? 2 : 0;
 }
 
-static void fetch_sbc(buf_t *err, list_t *sbc, list_t *backups)
+static const char *soc_root(void)
 {
-    char url[700], out[700], *json;
-    int code, i, ok = 0;
-    list_t found = { 0 }, bak = { .backups = 1 };
-    moonraker_url(url, sizeof url, "/server/files/list?root=config");
-    code = curl_req(M_GET, url, TMP "/sbclist.json", NULL, 1, 20);
-    if (code != 200) {
-        b_fmt(err, "%sMoonraker %s: file list failed (HTTP %d%s)", err->n ? "; " : "", target_moonraker(), code,
+    const char *t = getenv("OC_CFG_SOC_CONFIG");   /* tests */
+    return t && *t ? t : SOC_CONFIG;
+}
+
+typedef struct { list_t *files, *others; } split_t;
+static void split_cb(const char *path, void *ctx)
+{
+    split_t *s = ctx;
+    int bak = !strncmp(path, BACKUP_DIR "/", sizeof BACKUP_DIR);
+    if (!safe_rel(path))
+        return;
+    if (bak ? ends_with(path, ".bak") : is_leftover(path) && !hidden(path)) {
+        if (s->others->n < MAX_OTHERS)
+            list_push(s->others, path);
+    } else if (!bak && !hidden(path) && ends_with(path, ".cfg") && s->files->n < MAX_FILES)
+        list_push(s->files, path);
+}
+
+static void walk(const char *rel, int depth, split_t *out)
+{
+    char path[1024], sub[600];
+    struct dirent *e;
+    struct stat st;
+    DIR *d;
+    snprintf(path, sizeof path, "%s/%s", soc_root(), rel);
+    if (depth > 8 || !(d = opendir(path)))
+        return;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", e->d_name);
+        snprintf(path, sizeof path, "%s/%s", soc_root(), sub);
+        if (stat(path, &st) < 0)
+            continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (!hidden(sub))
+                walk(sub, depth + 1, out);
+        } else if (S_ISREG(st.st_mode))
+            split_cb(sub, out);
+    }
+    closedir(d);
+}
+
+static int list_side(int side, split_t *out, buf_t *err)
+{
+    char url[700], *json;
+    const char *base;
+    struct stat st;
+    int code;
+    if (side == SOC) {
+        if (stat(soc_root(), &st) < 0) {
+            b_fmt(err, "no folder %s", soc_root());
+            return -1;
+        }
+        walk("", 0, out);
+        return 0;
+    }
+    base = sbc_moonraker(1);
+    if (!*base) {
+        b_str(err, "the SBC is not found on the network: set the URL of its Moonraker in Settings");
+        return -1;
+    }
+    url_of(url, sizeof url, base, "/server/files/list?root=config", "");
+    code = curl_req(M_GET, url, TMP "/list.json", NULL, 1, 20);
+    if (code != 200 || !(json = read_file(TMP "/list.json", NULL))) {
+        b_fmt(err, "Moonraker %s: file list failed (HTTP %d%s)", base, code,
               code == 401 ? ", set the API key" : code == 0 ? ", not reachable" : "");
-        return;
+        return -1;
     }
-    json = read_file(TMP "/sbclist.json", NULL);
-    if (!json)
-        return;
-    each_path(json, 0, sbc_cb, &found);
-    each_path(json, 0, sbc_cb, &bak);
+    each_path(json, 0, split_cb, out);
     free(json);
-    rm_rf(TMP "/sbc.new");
-    for (i = 0; i < found.n; i++) {
-        moonraker_url(url, sizeof url, "/server/files/config/");
-        strncat(url, found.items[i], sizeof url - strlen(url) - 1);
-        snprintf(out, sizeof out, TMP "/sbc.new/%s", found.items[i]);
-        code = curl_req(M_GET, url, out, NULL, 1, 30);
-        if (code != 200) {
-            b_fmt(err, "%sSBC download %s failed (HTTP %d)", err->n ? "; " : "", found.items[i], code);
-            continue;
-        }
-        ok++;
-    }
-    if (ok == found.n) {
-        rm_rf(TMP "/sbc");
-        rename(TMP "/sbc.new", TMP "/sbc");
-        list_free(sbc);
-        *sbc = found;
-        save_list("sbc.txt", sbc);
-        list_free(backups);
-        *backups = bak;
-        save_list("backups.txt", backups);
-        logmsg("%s: %d files from %s", is_tunneled() ? "SBC" : "Creator", ok, target_moonraker());
-    } else {
-        rm_rf(TMP "/sbc.new");
-        list_free(&found);
-        list_free(&bak);
-    }
+    return 0;
 }
 
-/* ---- SBC writes -------------------------------------------------------------------- */
-
-static int upload(const char *local, const char *rel, buf_t *err)
+/* a file of the SoC that can be written: not a link, and in a folder that is really inside the config folder */
+static int soc_path(const char *rel, char *path, size_t sz, buf_t *err)
 {
-    char url[600], dir[400], base[300], fpath[700], fdir[420];
+    char dir[1024], real[PATH_MAX], root[PATH_MAX];
+    struct stat st;
+    size_t n;
+    char *s;
+    snprintf(path, sz, "%s/%s", soc_root(), rel);
+    snprintf(dir, sizeof dir, "%s", path);
+    do {                                            /* the closest folder that exists */
+        if (!(s = strrchr(dir, '/')))
+            break;
+        *s = 0;
+    } while (stat(dir, &st) < 0);
+    if (!realpath(soc_root(), root) || !realpath(dir, real))
+        real[0] = root[0] = 0;
+    n = strlen(root);
+    if (!n || strncmp(real, root, n) || (real[n] && real[n] != '/') || (lstat(path, &st) == 0 && S_ISLNK(st.st_mode))) {
+        b_fmt(err, "%s is a link to a file outside the config folder (HTTP 403)", rel);
+        return -1;
+    }
+    return 0;
+}
+
+/* a file as it is now, copied to out. HTTP code: 404 = there is none */
+static int get_file(int side, const char *rel, const char *out)
+{
+    char url[1024], *data;
+    size_t len;
+    int rc;
+    if (side == SBC) {
+        url_of(url, sizeof url, sbc_moonraker(1), "/server/files/config/", rel);
+        return curl_req(M_GET, url, out, NULL, 1, 30);
+    }
+    snprintf(url, sizeof url, "%s/%s", soc_root(), rel);
+    if (access(url, F_OK) < 0)
+        return errno == ENOENT || errno == ENOTDIR ? 404 : 502;
+    if (!(data = read_file(url, &len)))
+        return 502;
+    rc = write_file(out, data, len);
+    free(data);
+    return rc < 0 ? 502 : 200;
+}
+
+static int put_soc(const char *rel, const char *data, size_t len, buf_t *err)
+{
+    char path[1024], tmp[1040], *s;
+    struct stat own, st;
+    int fd, ok;
+    if (soc_path(rel, path, sizeof path, err) < 0 || stat(soc_root(), &own) < 0)
+        return -1;
+    for (s = path + strlen(soc_root()) + 1; (s = strchr(s, '/')); *s++ = '/') {     /* missing folders, with the owner of the others */
+        *s = 0;
+        if (mkdir(path, 0755) == 0 && chown(path, own.st_uid, own.st_gid) < 0)
+            logmsg("owner of %s: %s", path, strerror(errno));
+    }
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0;
+    while (ok && len) {
+        ssize_t n = write(fd, data, len);
+        if (n <= 0)
+            ok = 0;
+        else {
+            data += n;
+            len -= (size_t)n;
+        }
+    }
+    if (ok)
+        ok = fchown(fd, own.st_uid, own.st_gid) == 0 && fchmod(fd, stat(path, &st) == 0 ? st.st_mode & 0777 : 0644) == 0 && fsync(fd) == 0;
+    if (fd >= 0 && close(fd) < 0)
+        ok = 0;
+    if (!ok || rename(tmp, path) < 0) {
+        b_fmt(err, "cannot write %s: %s", rel, strerror(errno));
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int put_sbc(const char *local, const char *rel, buf_t *err)
+{
+    char url[600], base[300], fpath[1100], fdir[420];
     const char *form[5];
     const char *slash = strrchr(rel, '/');
     int code, f = 0;
-    if (slash) {
-        snprintf(dir, sizeof dir, "%.*s", (int)(slash - rel), rel);
-        snprintf(base, sizeof base, "%s", slash + 1);
-    } else {
-        dir[0] = 0;
-        snprintf(base, sizeof base, "%s", rel);
-    }
     form[f++] = "root=config";
-    if (dir[0]) {
-        snprintf(fdir, sizeof fdir, "path=%s", dir);
+    if (slash) {
+        snprintf(fdir, sizeof fdir, "path=%.*s", (int)(slash - rel), rel);
         form[f++] = fdir;
     }
+    snprintf(base, sizeof base, "%s", slash ? slash + 1 : rel);
     snprintf(fpath, sizeof fpath, "file=@%s;filename=%s", local, base);
     form[f++] = fpath;
     form[f] = NULL;
-    moonraker_url(url, sizeof url, "/server/files/upload");
+    url_of(url, sizeof url, sbc_moonraker(1), "/server/files/upload", "");
     code = curl_req(M_POST, url, TMP "/upload.json", form, 1, 30);
     if (code < 200 || code > 299) {
         b_fmt(err, "upload %s failed (HTTP %d)", rel, code);
@@ -679,18 +755,150 @@ static int upload(const char *local, const char *rel, buf_t *err)
     return 0;
 }
 
-/* Backs up the SBC copy of rel (the one downloaded at the last check) as BACKUP_DIR/<ts>/rel.bak */
-static int backup(const char *rel, const char *ts, buf_t *err, char *bak_rel, size_t bsz)
+static int put_file(int side, const char *rel, const char *data, size_t len, buf_t *err)
 {
-    char local[700];
-    struct stat st;
-    snprintf(local, sizeof local, TMP "/sbc/%s", rel);
-    if (stat(local, &st) < 0) {
-        bak_rel[0] = 0;
-        return 0; /* new file: nothing to back up */
+    if (side == SOC)
+        return put_soc(rel, data, len, err);
+    if (write_file(TMP "/out.tmp", data, len) < 0) {
+        b_str(err, "cannot write in /tmp");
+        return -1;
     }
-    snprintf(bak_rel, bsz, BACKUP_DIR "/%s/%s.bak", ts, rel);
-    return upload(local, bak_rel, err);
+    return put_sbc(TMP "/out.tmp", rel, err);
+}
+
+static int del_file(int side, const char *rel, buf_t *err)
+{
+    char path[1024];
+    int code;
+    if (side == SOC) {
+        if (soc_path(rel, path, sizeof path, err) < 0)
+            return -1;
+        if (unlink(path) < 0) {
+            b_fmt(err, "delete %s failed: %s", rel, strerror(errno));
+            return -1;
+        }
+        return 0;
+    }
+    url_of(path, sizeof path, sbc_moonraker(1), "/server/files/config/", rel);
+    code = curl_req(M_DELETE, path, TMP "/delete.json", NULL, 1, 20);
+    if (code < 200 || code > 299) {
+        b_fmt(err, "delete %s failed (HTTP %d)", rel, code);
+        return -1;
+    }
+    return 0;
+}
+
+/* one backup, or all of them (date "") */
+static int drop_backups(int side, const char *date, buf_t *err)
+{
+    char rel[64], path[1024];
+    struct stat st;
+    int code;
+    snprintf(rel, sizeof rel, BACKUP_DIR "%s%s", *date ? "/" : "", date);
+    if (side == SOC) {
+        if (soc_path(rel, path, sizeof path, err) < 0)
+            return -1;
+        if (lstat(path, &st) == 0) {
+            rm_rf(path);
+            if (lstat(path, &st) == 0) {
+                b_fmt(err, "cannot delete %s", rel);
+                return -1;
+            }
+        }
+        return 0;
+    }
+    url_of(path, sizeof path, sbc_moonraker(1), "/server/files/directory?force=true&path=config/", rel);
+    code = curl_req(M_DELETE, path, TMP "/delete.json", NULL, 1, 30);
+    if ((code < 200 || code > 299) && code != 404) {
+        b_fmt(err, "delete %s failed (HTTP %d)", rel, code);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- downloads ------------------------------------------------------------------------ */
+
+static int fetch_repo(list_t *files, buf_t *err)
+{
+    char url[1024], out[700], *json;
+    int code, i, bad = 0;
+    const char *api = getenv("OC_GITHUB_API");   /* tests */
+    files->prefix = S.subdir;
+    snprintf(url, sizeof url, "%s/repos/%s/git/trees/%s?recursive=1", api && *api ? api : "https://api.github.com", S.repo, S.ref);
+    code = curl_req(M_GET, url, TMP "/tree.json", NULL, 0, 60);
+    if (code != 200 || !(json = read_file(TMP "/tree.json", NULL))) {
+        b_fmt(err, "GitHub file list failed (HTTP %d, %s@%s)%s", code, S.repo, S.ref,
+              code == 403 || code == 429 ? ": too many requests, try again later" : "");
+        return -1;
+    }
+    each_path(json, 1, repo_cb, files);
+    free(json);
+    if (!files->n) {
+        b_fmt(err, "no .cfg under %s in %s@%s", S.subdir, S.repo, S.ref);
+        return -1;
+    }
+    for (i = 0; i < files->n && bad < 5; i++) {
+        snprintf(url, sizeof url, "https://raw.githubusercontent.com/%s/%s/%s/%s", S.repo, S.ref, S.subdir, files->items[i]);
+        snprintf(out, sizeof out, TMP "/new/%s", files->items[i]);
+        code = curl_req(M_GET, url, out, NULL, 0, 60);
+        if (code != 200)
+            b_fmt(err, "%sdownload %s failed (HTTP %d)", bad++ ? "; " : "", files->items[i], code);
+    }
+    return bad ? -1 : 0;
+}
+
+static int fetch_machine(int side, split_t *new, buf_t *err)
+{
+    char out[700];
+    int code, i, bad = 0;
+    if (list_side(side, new, err) < 0)
+        return -1;
+    for (i = 0; i < new->files->n && bad < 5; i++) {
+        snprintf(out, sizeof out, TMP "/new/%s", new->files->items[i]);
+        code = get_file(side, new->files->items[i], out);
+        if (code != 200)
+            b_fmt(err, "%sdownload %s failed (HTTP %d)", bad++ ? "; " : "", new->files->items[i], code);
+    }
+    return bad ? -1 : 0;
+}
+
+static void forget(int side)
+{
+    char dir[64];
+    snprintf(dir, sizeof dir, TMP "/%s", SIDE[side]);
+    rm_rf(dir);
+    list_free(&D[side].files);
+    list_free(&D[side].others);
+    D[side].loaded = 0;
+}
+
+static void fetch_side(int side, buf_t *err)
+{
+    list_t files = { 0 }, others = { 0 };
+    split_t new = { &files, &others };
+    buf_t why = { 0 };
+    char dir[64];
+    forget(side);
+    rm_rf(TMP "/new");
+    mkdir_p(TMP "/new");
+    if ((side == REPO ? fetch_repo(&files, &why) : fetch_machine(side, &new, &why)) < 0) {
+        b_fmt(err, "%s%s: %s", err->n ? "; " : "", NAME[side], why.s ? why.s : "failed");
+        list_free(&files);
+        list_free(&others);
+        rm_rf(TMP "/new");
+    } else {
+        snprintf(dir, sizeof dir, TMP "/%s", SIDE[side]);
+        rename(TMP "/new", dir);
+        D[side].files = files;
+        D[side].others = others;
+        D[side].loaded = 1;
+        if (side == REPO)
+            snprintf(D[side].source, sizeof D[side].source, "%s@%s/%s", S.repo, S.ref, S.subdir);
+        else
+            snprintf(D[side].source, sizeof D[side].source, "%s", side == SOC ? "folder of this printer" : sbc_moonraker(0));
+        logmsg("%s: %d files from %s", NAME[side], files.n, D[side].source);
+    }
+    free(why.s);
 }
 
 static void now_ts(char *ts, size_t sz)
@@ -705,8 +913,7 @@ static void list_add_unique(list_t *l, const char *s)
     for (i = 0; i < l->n; i++)
         if (!strcmp(l->items[i], s))
             return;
-    if (l->n < MAX_FILES)
-        l->items[l->n++] = strdup(s);
+    list_push(l, s);
 }
 
 static void list_remove(list_t *l, const char *s)
@@ -726,6 +933,7 @@ typedef struct {
     char method[8], path[1024], query[1024];
     char *body;
     size_t body_len;
+    int foreign;        /* asked by the page of another site */
 } req_t;
 
 static void send_all(int fd, const char *d, size_t n)
@@ -743,7 +951,7 @@ static void respond(int fd, int code, const char *ctype, const char *body, size_
 {
     char hdr[512];
     const char *msg = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" :
-                      code == 409 ? "Conflict" : code == 413 ? "Too Large" : "Error";
+                      code == 403 ? "Forbidden" : code == 409 ? "Conflict" : code == 413 ? "Too Large" : "Error";
     int n = snprintf(hdr, sizeof hdr,
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
                      "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -818,6 +1026,17 @@ static int read_request(int fd, req_t *r)
     }
     *end = 0;
     line = hdr;
+    {
+        char *o = strcasestr(hdr, "\r\nOrigin:"), *h = strcasestr(hdr, "\r\nHost:");
+        if (o) {
+            char org[300] = "", host[300] = "", *u;
+            sscanf(o + 9, " %299s", org);
+            if (h)
+                sscanf(h + 7, " %299s", host);
+            u = strstr(org, "://");
+            r->foreign = !u || strcasecmp(u + 3, host);
+        }
+    }
     if (sscanf(line, "%7s %1023s", r->method, r->query) != 2)
         return -1;
     q = strchr(r->query, '?');
@@ -858,44 +1077,69 @@ static int read_request(int fd, req_t *r)
 
 /* ---- handlers ------------------------------------------------------------------------ */
 
-static list_t L_soc, L_sbc, L_bak;
-
-static void reply_lists(int fd, buf_t *err)
+/* side of the query: -1 if missing, or if it is the repo and it would be written */
+static int side_of(const char *query, const char *key, int write)
 {
-    buf_t b = { 0 };
-    b_fmt(&b, "{\"ok\":%s,\"error\":", err && err->n ? "false" : "true");
-    b_json_str(&b, err && err->s ? err->s : "");
-    b_str(&b, ",\"source\":");
-    {
-        char src[600];
-        snprintf(src, sizeof src, "%s@%s/%s", S.repo, S.ref, S.subdir);
-        b_json_str(&b, src);
+    char v[8];
+    int i;
+    query_get(query, key, v, sizeof v);
+    for (i = write ? SOC : REPO; i < NSIDES; i++)
+        if (!strcmp(v, SIDE[i]))
+            return i;
+    return -1;
+}
+
+static void h_lists(int fd, req_t *r, int fetch)
+{
+    int side[2], i;
+    char cached[4];
+    buf_t b = { 0 }, err = { 0 };
+    side[0] = side_of(r->query, "left", 0);
+    side[1] = side_of(r->query, "right", 1);
+    if (side[0] < 0 || side[1] < 0) {
+        respond_err(fd, 400, "bad side");
+        return;
     }
-    b_str(&b, ",\"moonraker\":");
-    b_json_str(&b, target_moonraker());
-    b_fmt(&b, ",\"mode\":\"%s\",", is_tunneled() ? "tunneled" : "soc");
-    json_list(&b, "soc", &L_soc);
+    query_get(r->query, "cached", cached, sizeof cached);
+    if (fetch && !g_curl)
+        b_str(&err, "curl not found (opkg install curl)");
+    else if (fetch) {
+        mkdir_p(TMP);
+        for (i = 0; i < 2; i++)
+            if (strcmp(cached, "1") || !D[side[i]].loaded)
+                fetch_side(side[i], &err);
+    }
+    b_fmt(&b, "{\"ok\":%s,\"error\":", err.n ? "false" : "true");
+    b_json_str(&b, err.s ? err.s : "");
+    b_fmt(&b, ",\"mode\":\"%s\"", is_tunneled() ? "tunneled" : "soc");
+    for (i = 0; i < 2; i++) {
+        b_fmt(&b, ",\"source_%s\":", i ? "right" : "left");
+        b_json_str(&b, D[side[i]].loaded ? D[side[i]].source : "-");
+        b_str(&b, ",");
+        json_list(&b, i ? "right" : "left", &D[side[i]].files, 0);
+    }
     b_str(&b, ",");
-    json_list(&b, "sbc", &L_sbc);
+    json_list(&b, "backups", &D[side[1]].others, 1);
     b_str(&b, ",");
-    json_list(&b, "backups", &L_bak);
+    json_list(&b, "leftovers", &D[side[1]].others, 2);
     b_str(&b, "}");
     respond_json(fd, 200, &b);
     free(b.s);
+    free(err.s);
 }
 
 static void h_file(int fd, req_t *r)
 {
-    char side[8], rel[400], path[600], *data;
+    char rel[400], path[600], *data;
     size_t len;
-    query_get(r->query, "side", side, sizeof side);
+    int side = side_of(r->query, "side", 0);
     query_get(r->query, "path", rel, sizeof rel);
-    if ((strcmp(side, "soc") && strcmp(side, "sbc")) || !safe_rel(rel)) {
+    if (side < 0 || !safe_rel(rel)) {
         respond_err(fd, 400, "bad side or path");
         return;
     }
-    snprintf(path, sizeof path, TMP "/%s/%s", side, rel);
-    data = read_file(path, &len);
+    snprintf(path, sizeof path, TMP "/%s/%s", SIDE[side], rel);
+    data = D[side].loaded ? read_file(path, &len) : NULL;
     if (!data) {
         respond_err(fd, 404, "not downloaded: run Check diff");
         return;
@@ -904,107 +1148,148 @@ static void h_file(int fd, req_t *r)
     free(data);
 }
 
-/* live download of any SBC config file (used for backups / restore) */
-static void h_sbc_get(int fd, req_t *r)
+/* a file as it is now (backups, conflicts) */
+static void h_get(int fd, req_t *r)
 {
-    char rel[400], url[900], *data;
+    char rel[400], *data;
     size_t len;
-    int code;
+    int side = side_of(r->query, "side", 1), code;
     query_get(r->query, "path", rel, sizeof rel);
-    if (!safe_rel(rel)) {
-        respond_err(fd, 400, "bad path");
+    if (side < 0 || !safe_rel(rel)) {
+        respond_err(fd, 400, "bad side or path");
         return;
     }
-    moonraker_url(url, sizeof url, "/server/files/config/");
-    strncat(url, rel, sizeof url - strlen(url) - 1);
-    code = curl_req(M_GET, url, TMP "/get.tmp", NULL, 1, 30);
+    code = get_file(side, rel, TMP "/get.tmp");
     data = code == 200 ? read_file(TMP "/get.tmp", &len) : NULL;
     if (!data) {
-        respond_err(fd, 502, "download failed");
+        respond_err(fd, code == 404 ? 404 : 502, code == 404 ? "it is no longer there" : "download failed");
         return;
     }
     respond(fd, 200, "text/plain; charset=utf-8", data, len);
     free(data);
 }
 
-static void h_save(int fd, req_t *r)
+static int printer_state(char *state, size_t sz);
+
+/* save (body = new content) and delete: only .cfg, with a backup of the file as it is now */
+static void h_write(int fd, req_t *r, int delete)
 {
-    char rel[400], local[700], ts[32], bak[600];
+    char rel[400], local[700], ts[32], bak[600] = "", state[64], *now = NULL, *known;
+    size_t nlen = 0, klen = 0;
     buf_t err = { 0 }, b = { 0 };
+    int side = side_of(r->query, "side", 1), code;
     query_get(r->query, "path", rel, sizeof rel);
-    if (!safe_rel(rel) || !ends_with(rel, ".cfg") || !strncmp(rel, BACKUP_DIR "/", sizeof BACKUP_DIR)) {
-        respond_err(fd, 400, "bad path");
+    if (side < 0 || !safe_rel(rel) || !ends_with(rel, ".cfg") || !strncmp(rel, BACKUP_DIR "/", sizeof BACKUP_DIR)) {
+        respond_err(fd, 400, "bad side or path");
         return;
     }
-    now_ts(ts, sizeof ts);
-    if (backup(rel, ts, &err, bak, sizeof bak) < 0) {
+    if (!D[side].loaded) {
+        respond_err(fd, 409, "run Check diff first");
+        return;
+    }
+    if (side == (is_tunneled() ? SBC : SOC)) {
+        printer_state(state, sizeof state);
+        if (!strcmp(state, "printing") || !strcmp(state, "paused")) {
+            respond_err(fd, 409, "the printer is printing: the config that Klipper is using is not changed now");
+            return;
+        }
+    }
+    code = get_file(side, rel, TMP "/now.tmp");
+    if (code == 200)
+        now = read_file(TMP "/now.tmp", &nlen);
+    if (code != 404 && !now) {
+        b_fmt(&err, "cannot read %s for its backup (HTTP %d): nothing was changed", rel, code);
         respond_err(fd, 502, err.s);
         free(err.s);
         return;
     }
-    snprintf(local, sizeof local, TMP "/out/%s", rel);
-    if (write_file(local, r->body, r->body_len) < 0 || upload(local, rel, &err) < 0) {
-        respond_err(fd, 502, err.n ? err.s : "cannot write temp file");
-        free(err.s);
-        return;
+    snprintf(local, sizeof local, TMP "/%s/%s", SIDE[side], rel);
+    known = read_file(local, &klen);
+    if (!now != !known || (now && (nlen != klen || memcmp(now, known, nlen)))) {
+        b_fmt(&err, "%s has changed on the %s since the last check (SAVE_CONFIG?): nothing was written, run Check diff again", rel, NAME[side]);
+        code = 409;
+        goto fail;
     }
-    /* the SBC copy is now what we uploaded */
-    snprintf(local, sizeof local, TMP "/sbc/%s", rel);
-    write_file(local, r->body, r->body_len);
-    list_add_unique(&L_sbc, rel);
-    save_list("sbc.txt", &L_sbc);
-    if (bak[0]) {
-        list_add_unique(&L_bak, bak);
-        save_list("backups.txt", &L_bak);
+    code = 502;
+    if (now) {
+        now_ts(ts, sizeof ts);
+        snprintf(bak, sizeof bak, BACKUP_DIR "/%s/%s.bak", ts, rel);
+        if (put_file(side, bak, now, nlen, &err) < 0)
+            goto fail;
+        list_add_unique(&D[side].others, bak);
     }
-    logmsg("saved %s on the SBC%s%s", rel, bak[0] ? ", backup " : "", bak);
+    if ((delete ? del_file(side, rel, &err) : put_file(side, rel, r->body, r->body_len, &err)) < 0) {
+        if (err.s && strstr(err.s, "HTTP 403"))
+            code = 403;
+        goto fail;
+    }
+    if (delete) {
+        unlink(local);
+        list_remove(&D[side].files, rel);
+    } else {
+        write_file(local, r->body, r->body_len);
+        list_add_unique(&D[side].files, rel);
+    }
+    logmsg("%s %s on the %s%s%s", delete ? "deleted" : "saved", rel, NAME[side], bak[0] ? ", backup " : "", bak);
     b_str(&b, "{\"ok\":true,\"backup\":");
     b_json_str(&b, bak);
     b_str(&b, "}");
     respond_json(fd, 200, &b);
     free(b.s);
+    goto end;
+fail:
+    respond_err(fd, code, err.s ? err.s : "failed");
+end:
     free(err.s);
+    free(now);
+    free(known);
 }
 
-static void h_delete(int fd, req_t *r)
+/* deletes for good: the backups (all, or those of a date), or what the updater of OpenCreator left (conflict / mine) */
+static void h_clean(int fd, req_t *r)
 {
-    char rel[400], url[900], ts[32], bak[600], local[700];
+    char what[16], date[32];
+    list_t files = { 0 }, others = { 0 };
+    split_t now = { &files, &others };
     buf_t err = { 0 }, b = { 0 };
-    int code;
-    query_get(r->query, "path", rel, sizeof rel);
-    if (!safe_rel(rel) || !ends_with(rel, ".cfg") || !strncmp(rel, BACKUP_DIR "/", sizeof BACKUP_DIR)) {
-        respond_err(fd, 400, "bad path");
+    int side = side_of(r->query, "side", 1), kind, i, rc = 0;
+    query_get(r->query, "what", what, sizeof what);
+    query_get(r->query, "date", date, sizeof date);
+    kind = !strcmp(what, "backups") ? 0 : !strcmp(what, "conflict") ? 1 : !strcmp(what, "mine") ? 2 : -1;
+    if (side < 0 || kind < 0 || (date[0] && (strlen(date) != 15 || strspn(date, "0123456789") != 8 || date[8] != '-' ||
+                                             strspn(date + 9, "0123456789") != 6))) {
+        respond_err(fd, 400, "side: soc or sbc. what: backups, conflict or mine. date: of a backup");
         return;
     }
-    now_ts(ts, sizeof ts);
-    if (backup(rel, ts, &err, bak, sizeof bak) < 0) {
-        respond_err(fd, 502, err.s);
-        free(err.s);
-        return;
+    if (kind == 0)
+        rc = drop_backups(side, date, &err);
+    else {
+        rc = list_side(side, &now, &err);
+        for (i = 0; !rc && i < others.n; i++)
+            if (strncmp(others.items[i], BACKUP_DIR "/", sizeof BACKUP_DIR) && is_leftover(others.items[i]) == kind)
+                rc = del_file(side, others.items[i], &err);
+        list_free(&files);
+        list_free(&others);
     }
-    moonraker_url(url, sizeof url, "/server/files/config/");
-    strncat(url, rel, sizeof url - strlen(url) - 1);
-    code = curl_req(M_DELETE, url, TMP "/delete.json", NULL, 1, 20);
-    if (code < 200 || code > 299) {
-        b_fmt(&err, "delete failed (HTTP %d)", code);
-        respond_err(fd, 502, err.s);
-        free(err.s);
-        return;
+    if (!rc)
+        rc = list_side(side, &now, &err);
+    if (rc)
+        respond_err(fd, 502, err.s ? err.s : "failed");
+    else {
+        logmsg("cleaned on the %s: %s %s", NAME[side], what, date);
+        b_str(&b, "{\"ok\":true,");
+        json_list(&b, "backups", &others, 1);
+        b_str(&b, ",");
+        json_list(&b, "leftovers", &others, 2);
+        b_str(&b, "}");
+        respond_json(fd, 200, &b);
+        free(b.s);
+        list_free(&D[side].others);
+        D[side].others = others;
+        memset(&others, 0, sizeof others);
     }
-    snprintf(local, sizeof local, TMP "/sbc/%s", rel);
-    unlink(local);
-    list_remove(&L_sbc, rel);
-    save_list("sbc.txt", &L_sbc);
-    if (bak[0]) {
-        list_add_unique(&L_bak, bak);
-        save_list("backups.txt", &L_bak);
-    }
-    logmsg("deleted %s on the SBC, backup %s", rel, bak);
-    b_str(&b, "{\"ok\":true,\"backup\":");
-    b_json_str(&b, bak);
-    b_str(&b, "}");
-    respond_json(fd, 200, &b);
-    free(b.s);
+    list_free(&files);
+    list_free(&others);
     free(err.s);
 }
 
@@ -1119,11 +1404,8 @@ static void h_settings(int fd, req_t *r)
                 return;
             }
         }
-        {   /* the default (OC_MOONRAKER_URL) is not pinned in the file: it can change */
-            const char *env = getenv("OC_MOONRAKER_URL");
-            if (env && !strcmp(v[3], env))
-                v[3][0] = 0;
-        }
+        if (!S.moonraker[0] && !strcmp(v[3], sbc_moonraker(0)))   /* what was found is not pinned in the file: it can change */
+            v[3][0] = 0;
         if (v[6][0] && (!safe_rel(v[6]) || !ends_with(v[6], ".cfg"))) {
             respond_err(fd, 400, "override file: a .cfg name like my-printer.cfg");
             return;
@@ -1156,7 +1438,7 @@ static void h_settings(int fd, req_t *r)
     b_str(&b, ",\"subdir\":");
     b_json_str(&b, S.subdir);
     b_str(&b, ",\"moonraker\":");
-    b_json_str(&b, S.moonraker);
+    b_json_str(&b, sbc_moonraker(0));
     b_str(&b, ",\"apikey\":");
     b_json_str(&b, S.apikey[0] ? "********" : "");
     b_str(&b, ",\"ignore\":");
@@ -1204,29 +1486,24 @@ static void handle(int fd)
         return;
     }
     post = !strcmp(r.method, "POST");
-    if (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html"))
+    if (post && r.foreign)
+        respond_err(fd, 403, "request from another site refused");
+    else if (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html"))
         h_index(fd);
     else if (!strcmp(r.path, "/api/list"))
-        reply_lists(fd, NULL);
-    else if (!strcmp(r.path, "/api/fetch") && post) {
-        buf_t err = { 0 };
-        mkdir_p(TMP);
-        if (!g_curl)
-            b_str(&err, "curl not found (opkg install curl)");
-        else {
-            fetch_soc(&err, &L_soc);
-            fetch_sbc(&err, &L_sbc, &L_bak);
-        }
-        reply_lists(fd, &err);
-        free(err.s);
-    } else if (!strcmp(r.path, "/api/file"))
+        h_lists(fd, &r, 0);
+    else if (!strcmp(r.path, "/api/fetch") && post)
+        h_lists(fd, &r, 1);
+    else if (!strcmp(r.path, "/api/file"))
         h_file(fd, &r);
-    else if (!strcmp(r.path, "/api/sbc_get"))
-        h_sbc_get(fd, &r);
+    else if (!strcmp(r.path, "/api/get"))
+        h_get(fd, &r);
     else if (!strcmp(r.path, "/api/save") && post)
-        h_save(fd, &r);
+        h_write(fd, &r, 0);
     else if (!strcmp(r.path, "/api/delete") && post)
-        h_delete(fd, &r);
+        h_write(fd, &r, 1);
+    else if (!strcmp(r.path, "/api/clean") && post)
+        h_clean(fd, &r);
     else if (!strcmp(r.path, "/api/state"))
         h_state(fd);
     else if (!strcmp(r.path, "/api/restart") && post)
@@ -1273,10 +1550,8 @@ int main(int argc, char **argv)
             break;
         }
     load_settings();
+    rm_rf(TMP);         /* the copies of another version or of another run */
     mkdir_p(TMP);
-    load_list("soc.txt", &L_soc);
-    load_list("sbc.txt", &L_sbc);
-    load_list("backups.txt", &L_bak);
 
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
@@ -1299,7 +1574,7 @@ int main(int argc, char **argv)
         return 1;
     }
     logmsg("oc-cfg-sync %s on port %d, curl %s, moonraker %s", VERSION, g_port, g_curl ? g_curl : "MISSING",
-           S.moonraker);
+           sbc_moonraker(0));
     while (!g_stop) {
         struct timeval tv = { 15, 0 };
         int c = accept(srv, NULL, NULL);

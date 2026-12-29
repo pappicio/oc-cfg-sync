@@ -103,17 +103,23 @@ input[type=text],input[type=password]{width:100%;background:#101216;color:var(--
 .mode{font-size:calc(11px + var(--fd));font-weight:600;padding:2px 8px;border-radius:9px;margin-left:8px;vertical-align:middle;border:1px solid var(--line)}
 .mode.tunneled{background:#1d3557;color:#9cc7ff;border-color:#2c4f80}
 .mode.soc{background:#3d2b12;color:#ffc46b;border-color:#6b4a1c}
+.sides{display:flex;gap:6px;align-items:center;font-size:calc(13px + var(--fd))}
+.sides select{background:#101216;color:var(--fg);border:1px solid var(--accent);border-radius:6px;padding:5px;font:inherit;font-weight:600}
+tr.shead td{padding-top:16px;color:var(--accent);font-weight:600}
 .pill{font-size:calc(11px + var(--fd));padding:1px 6px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);margin-left:4px}
 </style>
 </head>
 <body>
 <header>
   <h1>OC Config Sync <span id="ver" style="font-size:calc(11px + var(--fd));color:var(--dim)"></span>
-    <span id="mode" class="mode" title="Decided by the tunnel marker (tunneled.sh executable = tunneled)"></span></h1>
+    <span id="mode" class="mode" title="The machine that runs Klipper now"></span></h1>
   <label style="font-size:calc(12px + var(--fd));color:var(--dim)"><input type="checkbox" id="optCmt" checked> comments don't count as differences</label>
-  <div class="info" id="info">SoC (GitHub) &rarr; SBC (Moonraker)</div>
+  <div class="sides"><select id="selL" title="Left: what is read"></select>&rarr;<select id="selR" title="Right: what is written"></select>
+    <button id="bSwap" title="Left becomes right, right becomes left">&#8646; Invert</button></div>
+  <div class="info" id="info"></div>
   <button class="primary" id="bSaveAll" hidden>Save all</button>
   <button class="primary" id="bCheck">Check diff</button>
+  <button id="bCalib" title="Opens printer.cfg at its calibrations (SAVE_CONFIG)" hidden>Compare Calibrations</button>
   <button id="bCheckCfg">Check config</button>
   <button id="bBackups">Backups</button>
   <button id="bRestart">Restart Klipper</button>
@@ -121,7 +127,7 @@ input[type=text],input[type=password]{width:100%;background:#101216;color:var(--
 </header>
 <main>
   <div id="files"><div class="empty">Press <b>Check diff</b></div></div>
-  <div id="view"><div class="empty">SoC config is downloaded from GitHub, the SBC config is read through Moonraker.<br>Nothing is written to the SBC without your confirmation; every write is backed up first.</div></div>
+  <div id="view"><div class="empty">Choose above what is on the left (read) and on the right (written).<br>Nothing is written without your confirmation; every write is backed up first.</div></div>
 </main>
 <div id="busy"><div id="busyMsg">Working...</div></div>
 <script>
@@ -142,10 +148,10 @@ const ST = {
   pair:    ["s-pair",    "tunnel equivalent"],
   tunnel:  ["s-tunnel",  "differs only by tunnel rules"],
   comments:["s-comments","differs only in comments"],
-  add:     ["s-add",     "only on SoC"],
-  soconly: ["s-rule",    "SoC-only (rules)"],
-  sbconly: ["s-sbconly", "only on SBC"],
-  sbcrule: ["s-rule",    "SBC-only (rules)"],
+  add:     ["s-add",     "only on @L@"],
+  soconly: ["s-rule",    "@L@ only (rules)"],
+  sbconly: ["s-sbconly", "only on @R@"],
+  sbcrule: ["s-rule",    "@R@ only (rules)"],
   ro:      ["s-ro",      "different on purpose: read-only (Settings)"],
   diff:    ["s-diff",    "different"]
 };
@@ -234,47 +240,100 @@ function blockFrom(lines, keepTail) {
   return { header: m ? m[1].trim() : "?", key: m ? normKey(m[1]) : "?", lead, lines: [...rest, ...(keepTail || [""])] };
 }
 
-/* ---------------- mode: tunneled (repo -> SBC, tunnel rules) or SoC (repo -> the Creator's own config, 1:1) ---------------- */
-let MODE = "tunneled", RULES_ALL = null;
+/* ---------------- the two sides ----------------
+ * LEFT is read, RIGHT is written: "repo" (only on the left), "soc", "sbc". DIR says what happens to the lines on their way:
+ *   fwd   repo / SoC -> SBC    tunnel rules: paths, MCU serials, beeper
+ *   rev   SBC -> SoC           the same rules, read backwards
+ *   same  repo -> SoC          nothing: same paths, same MCUs
+ * The rules speak of left ("soc_only", "soc_patterns") and right ("sbc_only") as in fwd: rev swaps them.
+ * MODE: which machine runs Klipper now (RUNS). */
+let MODE = "tunneled", RULES_ALL = null, LEFT = "repo", RIGHT = "sbc", DIR = "fwd";
+const NAMES = { repo: "Repo", soc: "SoC", sbc: "SBC" };
+const RUNS = () => MODE === "soc" ? "soc" : "sbc";
+const q2 = () => "left=" + LEFT + "&right=" + RIGHT;
+const onRight = (path, rel) => "/api/" + path + "?side=" + RIGHT + "&path=" + encodeURIComponent(rel);
+function applySides(l, r) {
+  if (r === "repo") r = RUNS();
+  if (l === r) l = "repo";
+  LEFT = l; RIGHT = r;
+  DIR = RIGHT === "sbc" ? "fwd" : LEFT === "sbc" ? "rev" : "same";
+  const all = RULES_ALL || RULES, ign = all.ignore_files || [];
+  RULES_ALL = all;
+  RULES = DIR === "fwd" ? all : DIR === "same" ? { ignore_files: ign } : {
+    ignore_files: ign, soc_only_sections: all.sbc_only_sections, sbc_only_sections: all.soc_only_sections, soc_patterns: all.sbc_patterns,
+    section_pairs: Object.fromEntries(Object.entries(all.section_pairs || {}).map(([a, b]) => [b, a])) };
+  prepRules();
+  const opt = (list, cur) => list.map(x => `<option value="${x}"${x === cur ? " selected" : ""}>${NAMES[x]}</option>`).join("");
+  $("#selL").innerHTML = opt(["repo", "soc", "sbc"], LEFT);
+  $("#selR").innerHTML = opt(["soc", "sbc"], RIGHT);
+  $("#bCalib").hidden = LEFT === "repo";
+  $("#bSwap").disabled = LEFT === "repo";
+  $("#bSwap").title = LEFT === "repo" ? "The repository is only read: it stays on the left" : "Left becomes right, right becomes left";
+}
 function applyMode(m) {
   MODE = m === "soc" ? "soc" : "tunneled";
-  if (!RULES_ALL) RULES_ALL = RULES;
-  // SoC mode: same paths, same MCUs, local beeper: nothing to translate, no SoC-only / SBC-only sections
-  RULES = MODE === "soc" ? { ignore_files: RULES_ALL.ignore_files || [] } : RULES_ALL;
-  prepRules();
   const b = $("#mode");
   b.className = "mode " + MODE;
-  b.textContent = MODE === "soc" ? "SoC: compares with the Creator" : "Tunneled: compares with the SBC";
-  relabel(document.body);
+  b.textContent = MODE === "soc" ? "SoC mode: Klipper runs on the SoC" : "Tunneled: Klipper runs on the SBC";
 }
-/* in SoC mode the page speaks of the Creator instead of the SBC, and of the repo instead of the SoC;
-   config text (pre, compare table, editor, file names) is never touched */
-const KEEP = "pre, textarea, input, table.bct, .name, code, #mode, .keep";
-function relabelText(t) {
-  return t.replace(/\s*\(tunnel rules applied[^)]*\)/g, "").replace(/Tunnel rules applied:/g, "As in the repo:")
-    .replace(/\(tunnel equivalent, kept\)/g, "").replace(/tunnel rules/g, "rules")
-    .replace(/\bSBC\b/g, "Creator").replace(/\bSoC\b/g, "Repo");
+/* the choice stays in this tab; from the repo, the right side follows the mode of the printer */
+function keepSides() { try { sessionStorage.setItem("oc_cfg_sync_sides", [LEFT, RIGHT, MODE].join()); } catch (e) {} }
+function keptSides() {
+  try {
+    const [l, r, m] = (sessionStorage.getItem("oc_cfg_sync_sides") || "").split(",");
+    if ((m === MODE || l !== "repo") && NAMES[l] && NAMES[r]) return [l, r];
+  } catch (e) {}
+  return ["repo", RUNS()];
 }
+async function changeSides(l, r) {
+  if (l === LEFT && r === RIGHT) return true;
+  if (!await dirtyOk("Changing the sides")) { applySides(LEFT, RIGHT); return false; }
+  applySides(l, r); keepSides();
+  OPEN = null; MERGE = null; EDIT = null; VALID = null;
+  await loadAll("cached", true);
+  return true;
+}
+/* the page writes @L@ and @R@ for the names of the two sides; config text (pre, compare table, editor, file names) is never touched */
+const KEEP = "pre, textarea, input, table.bct, .name, code";
+const afterText = () => RIGHT === RUNS() ? "Restart Klipper when you're done." : `The ${NAMES[RIGHT]} is not running Klipper now: it reads this when the printer goes to that mode.`;
+const TOKEN = /@(L|R|AFTER)@/g;
+const named = t => t.replace(TOKEN, (_, k) => k === "L" ? NAMES[LEFT] : k === "R" ? NAMES[RIGHT] : afterText());
 function relabel(root) {
-  if (MODE !== "soc" || !root) return;
+  if (!root) return;
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const todo = [];
   for (let n = w.nextNode(); n; n = w.nextNode())
-    if (/SBC|SoC|tunnel/.test(n.nodeValue) && !(n.parentElement && n.parentElement.closest(KEEP))) todo.push(n);
-  for (const n of todo) { const v = relabelText(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
-  root.querySelectorAll && root.querySelectorAll("[title]").forEach(e => {
-    if (!e.closest(KEEP) && /SBC|SoC/.test(e.title)) e.title = relabelText(e.title);
-  });
+    if (/@(L|R|AFTER)@/.test(n.nodeValue) && !(n.parentElement && n.parentElement.closest(KEEP))) todo.push(n);
+  for (const n of todo) n.nodeValue = named(n.nodeValue);
 }
-new MutationObserver(ms => { if (MODE === "soc") for (const m of ms) for (const n of m.addedNodes) relabel(n.nodeType === 1 ? n : n.parentElement); })
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) relabel(n.nodeType === 1 ? n : n.parentElement); })
   .observe(document.body, { childList: true, subtree: true });
 
 /* ---------------- rules ---------------- */
 let PATHS = [];
-// Creator path = SBC path pairs: from Settings if set there, else the rules' defaults
+// SoC path = SBC path pairs: from Settings if set there, else the rules' defaults
 const defaultPaths = () => (RULES_ALL || RULES).path_map || [];
 const pathList = () => SETTINGS.paths ? SETTINGS.paths.replace(/~\//g, "$HOME/").split(",").map(x => x.split("=")).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
-function applyPaths() { PATHS = MODE === "soc" ? [] : pathList().slice().sort((a, b) => b[0].length - a[0].length); }
+function applyPaths() {
+  if (DIR !== "rev") { PATHS = DIR === "same" ? [] : pathList().slice().sort((a, b) => b[0].length - a[0].length); return; }
+  // backwards: the SBC side is written $HOME/x, ~/x or /home/<user>/x; the name must end there (klipper, not klipper-x)
+  PATHS = pathList().slice().sort((a, b) => b[1].length - a[1].length).map(([a, b]) => {
+    const home = b.startsWith("$HOME/"), x = (home ? b.slice(6) : b).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return [new RegExp((home ? "(?:\\$HOME|~|/home/[^/\\s]+)/" : "") + x + (b.endsWith("/") ? "" : "(?![\\w.-])"), "g"), () => a];
+  });
+}
+// the MCU serial of a section as it is on the right side: backwards there is no rule for it
+let SERIALS = null;
+function rightSerial(key) {
+  if (!SERIALS) {
+    SERIALS = {};
+    for (const f of Object.values(FILES)) if (f.orig != null) for (const s of parseCfg(f.orig).secs) for (const l of s.lines) {
+      const m = /^\s*serial\s*[:=]\s*(\S+)/.exec(l);
+      if (m && !(baseKey(s.key) in SERIALS)) SERIALS[baseKey(s.key)] = m[1];
+    }
+  }
+  return SERIALS[baseKey(key)];
+}
 function prepRules() {
   applyPaths();
   RULES._soc = (RULES.soc_patterns || []).map(p => ({ re: new RegExp(p.re), msg: p.msg }));
@@ -307,7 +366,7 @@ const ignoreList = () => SETTINGS.ignore ? SETTINGS.ignore.split(",").filter(Boo
 function applyIgnore() { RULES._ignore = ignoreList().map(globRe); }
 // hidden files/folders (.opencreator-updater/, .theme/ ...) are always ignored
 const ignored = rel => /(^|\/)\./.test(rel) || RULES._ignore.some(r => r.test(rel));
-/* read-only (Settings), tunneled mode only: what is different on purpose between the two machines. "[section]" is a whole
+/* read-only (Settings), only between SoC / repo and SBC: what is different on purpose between the two machines. "[section]" is a whole
    section or macro, anything else a line as the compare view shows it; * = anything. Shown, never copied. */
 const defaultReadonly = () => (RULES_ALL || RULES).read_only || [];
 const packReadonly = l => l.map(x => encodeURIComponent(x).replace(/'/g, "%27")).join(",");   // settings hold no spaces, quotes or commas
@@ -317,7 +376,7 @@ const roRe = x => new RegExp("^" + x.replace(/[.+?^${}()|[\]\\]/g, "\\$&").repla
 let RO = { secs: [], lines: [] };
 function applyReadonly() {
   RO = { secs: [], lines: [] };
-  if (MODE === "soc") return;
+  if (DIR === "same") return;
   for (const x of readonlyList()) {
     const m = /^\[(.+)\]$/.exec(x.trim());
     if (m) RO.secs.push(roRe(normKey(m[1]))); else if (roNorm(x)) RO.lines.push(roRe(roNorm(x)));
@@ -331,22 +390,26 @@ function xform(lines, key) {
   // $HOME stays only in shell commands (command: of gcode_shell_command), where the shell expands it
   let out = lines.map(l => {
     const o = l;
+    if (DIR === "rev") {
+      for (const [a, b] of PATHS) l = l.replace(a, b);
+      return /^\s*command\s*[:=]/.test(l) ? l.replace(/(shaper_graph\.py) --klippy \S+/, "$1") : l;     // see below
+    }
     for (const [a, b] of PATHS) l = l.split(a).join(b);
     if (l !== o && !/^\s*command\s*[:=]/.test(l)) l = l.replace(/\$HOME\//g, "~/");
     // shaper_graph.py defaults --klippy to the Creator's path: the SBC needs its own (sync_configs.py adds it too)
-    if (MODE !== "soc" && /^\s*command\s*[:=]/.test(l) && !l.includes("--klippy"))
+    if (DIR === "fwd" && /^\s*command\s*[:=]/.test(l) && !l.includes("--klippy"))
       l = l.replace("shaper_graph.py --out-dir", "shaper_graph.py --klippy $HOME/klipper/klippy --out-dir");
     return l;
   });
-  const ser = (RULES.serial_map || {})[baseKey(key)];
+  const ser = DIR === "rev" ? rightSerial(key) : (RULES.serial_map || {})[baseKey(key)];
   if (ser) out = out.map(l => l.replace(/^(\s*serial\s*[:=]\s*)\S+/, "$1" + ser));
   return out;
 }
-// tunneled: a line still holding a Creator path after the rules has no SBC equivalent: not copied
-const SOCPATH = /(^|[\s"'=:,(])\/usr\/(data|prog)\//;
-const untrans = l => MODE !== "soc" && l != null && !isCmt(l) && SOCPATH.test(l.replace(/\s+[#;]\s.*$/, ""));
-const NOCOPY = "Creator path with no SBC equivalent: not copied, set it by hand on the SBC side";
-const keepOut = lines => lines.map(l => untrans(l) ? "# (SoC only, set by hand) " + l.trim() : roLine(l) ? "# (read-only, set by hand) " + l.trim() : l);
+// a line still holding a path (or a tunnel port) of the left machine after the rules has no equivalent on the right: not copied
+const SOCPATH = /(^|[\s"'=:,(])\/usr\/(data|prog)\//, SBCPATH = /(^|[\s"'=:,(])(\$HOME|~|\/home\/[^\/\s]+)\/|\/dev\/ttyGS\d/;
+const untrans = l => DIR !== "same" && l != null && !isCmt(l) && (DIR === "rev" ? SBCPATH : SOCPATH).test(l.replace(/\s+[#;]\s.*$/, ""));
+const NOCOPY = () => `${NAMES[LEFT]} path with no equivalent on the ${NAMES[RIGHT]}: not copied, set it by hand on the right side`;
+const keepOut = lines => lines.map(l => untrans(l) ? `# (${DIR === "rev" ? "SBC" : "SoC"} only, set by hand) ` + l.trim() : roLine(l) ? "# (read-only, set by hand) " + l.trim() : l);
 function xformText(text) {
   const p = parseCfg(text);
   p.pre = xform(p.pre, "");
@@ -355,7 +418,8 @@ function xformText(text) {
 }
 function norm(lines, ignoreCmt) {
   return lines.filter(l => !isBlank(l) && !(ignoreCmt && isCmt(l)))
-    .map(l => (ignoreCmt ? l.replace(/\s+[#;]\s.*$/, "") : l).trim().replace(/\s+/g, " ")).join("\n");
+    // in a shell command ~/ and $HOME/ are the same folder
+    .map(l => (ignoreCmt ? l.replace(/\s+[#;]\s.*$/, "") : l).trim().replace(/\s+/g, " ").replace(/^command\s*[:=].*/, c => c.replace(/\$HOME\//g, "~/"))).join("\n");
 }
 function scan(lines, pats) {
   const out = [];
@@ -401,7 +465,7 @@ function diffLines(a, b) {
 /* ---------------- analysis ---------------- */
 function analyze(rel) {
   const f = FILES[rel];
-  const A = parseCfg(f.soc), B = parseCfg(f.work);
+  const A = parseCfg(f.left), B = parseCfg(f.work);
   const amap = new Map(A.secs.map(s => [s.key, s])), bmap = new Map(B.secs.map(s => [s.key, s]));
   const pairs = RULES.section_pairs || {};
   const usedB = new Set(), rows = [];
@@ -427,7 +491,7 @@ function analyze(rel) {
     }
     rows.push({ key: s.key, a: s, b, st });
   }
-  // SBC-only sections, placed after the previous SBC section shown
+  // sections only on the right, placed after the previous one shown
   B.secs.forEach((b, bi) => {
     if (usedB.has(b.key) || amap.has(b.key)) return;
     const sbcOwn = inList(RULES.sbc_only_sections, b.key) || baseKey(b.key) === "include " + OVR().toLowerCase();
@@ -443,67 +507,62 @@ function analyze(rel) {
 }
 function fileSummary(rel) {
   const f = FILES[rel];
-  if (f.soc == null && f.orig == null) return { icon: "s-add", text: "new file, not saved yet" };
-  if (rel === OVR()) return { icon: "s-sbconly", text: "your override file" + (overrideState().included ? "" : " (not included!)") };
-  if (f.soc == null) return { icon: "s-sbconly", text: "only on SBC" };
-  if (f.work == null) return { icon: socOnlyFile(rel) ? "s-rule" : "s-add", text: socOnlyFile(rel) ? "SoC-only file (rules)" : "only on SoC" };
+  if (f.left == null && f.orig == null) return { icon: "s-add", text: "new file, not saved yet" };
+  if (rel === OVR() && f.left == null) return { icon: "s-sbconly", text: "your override file" + (overrideState().included ? "" : " (not included!)") };
+  if (f.left == null) return { icon: "s-sbconly", text: "only on @R@" };
+  if (f.work == null) return { icon: socOnlyFile(rel) ? "s-rule" : "s-add", text: socOnlyFile(rel) ? "SoC-only file (rules)" : "only on @L@" };
   const { rows } = analyze(rel);
   const c = {};
   rows.forEach(r => c[r.st] = (c[r.st] || 0) + 1);
-  const pend = (c.diff || 0) + (c.add || 0) + (c.tunnel || 0) + (c.comments || 0) + (c.sbconly || 0);
-  const icon = c.diff ? "s-diff" : c.add ? "s-add" : c.tunnel ? "s-tunnel" : c.comments ? "s-comments" : c.sbconly ? "s-sbconly" : c.ro ? "s-ro" : "s-same";
+  c.calib = calibRows(rel).filter(r => r.st !== "same").length;
+  const pend = (c.diff || 0) + (c.add || 0) + (c.tunnel || 0) + (c.comments || 0) + (c.sbconly || 0) + c.calib;
+  const icon = c.diff || c.calib ? "s-diff" : c.add ? "s-add" : c.tunnel ? "s-tunnel" : c.comments ? "s-comments" : c.sbconly ? "s-sbconly" : c.ro ? "s-ro" : "s-same";
   const parts = [];
-  const short = { diff: "different", add: "to add", tunnel: "tunnel rules", comments: "comments", sbconly: "SBC-only" };
-  for (const k of ["diff", "add", "tunnel", "comments", "sbconly"]) if (c[k]) parts.push(c[k] + " " + short[k]);
+  const short = { diff: "different", add: "to add", tunnel: "tunnel rules", comments: "comments", sbconly: "only on @R@", calib: "calibration(s)" };
+  for (const k of ["diff", "add", "calib", "tunnel", "comments", "sbconly"]) if (c[k]) parts.push(c[k] + " " + short[k]);
   return { icon, text: (pend ? parts.join(", ") : "aligned") + (c.ro ? `, ${c.ro} read-only` : "") };
 }
 
 /* ---------------- load ---------------- */
-async function loadAll(fetchFirst, noAsk) {
+/* unsaved changes: save, drop or stop. false = stop */
+async function dirtyOk(what) {
   const dirty = Object.keys(FILES).filter(r => FILES[r].dirty);
-  TEXTCACHE = {}; VALID = null;
-  if (fetchFirst && !noAsk && dirty.length) {
-    const a = await modal("Unsaved changes", `These files have changes not saved to the SBC:<pre>${esc(dirty.join("\n"))}</pre>Check diff discards them.`,
-      [["Cancel", false], ["Save all first", "save"], ["Discard and check", "discard", "danger"]]);
-    if (a === "save") { await saveAll(); if (Object.keys(FILES).some(r => FILES[r].dirty)) return; }
-    else if (a !== "discard") return;
-  }
+  if (!dirty.length) return true;
+  const a = await modal("Unsaved changes", `These files have changes not saved to the @R@:<pre>${esc(dirty.join("\n"))}</pre>${esc(what)} discards them.`,
+    [["Cancel", false], ["Save all first", "save"], ["Discard and go on", "discard", "danger"]]);
+  if (a === "save") { await saveAll(); return !Object.keys(FILES).some(r => FILES[r].dirty); }
+  return a === "discard";
+}
+/* how: true = download both sides, "cached" = only what is not here yet, false = nothing */
+async function loadAll(how, noAsk) {
+  if (how && !noAsk && !await dirtyOk("Check diff")) return;
+  TEXTCACHE = {}; VALID = null; SERIALS = null;
   try {
-    if (fetchFirst) { busy("Downloading SoC config from GitHub and SBC config from Moonraker..."); LISTS = await api("/api/fetch", { method: "POST" }); }
-    else LISTS = await api("/api/list");
-    if (LISTS.mode && LISTS.mode !== MODE) applyMode(LISTS.mode);
-    {
-      // two lines, broken at the space closest to the middle
-      const soc = LISTS.mode === "soc";
-      const parts = [["SoC:", 0], [LISTS.source, 1], ["\u2192", 0], ["SBC:", 0], [LISTS.moonraker, 1]];
-      const shown = parts.map(([t]) => t === "SoC:" && soc ? "Repo:" : t === "SBC:" && soc ? "Creator:" : t);
-      const total = shown.join(" ").length;
-      let pos = 0, cut = 1, best = 1e9;
-      for (let i = 0; i < parts.length - 1; i++) {
-        pos += shown[i].length;
-        const d = Math.abs(pos - total / 2);
-        if (d < best) { best = d; cut = i + 1; }
-        pos += 1;
-      }
-      $("#info").innerHTML = parts.map(([t, b], i) => (i === cut ? "<br>" : i ? " " : "") +
-        (t === "\u2192" ? "&rarr;" : b ? "<b>" + esc(t) + "</b>" : t)).join("");
+    if (how) { busy(`Downloading: ${NAMES[LEFT]} and ${NAMES[RIGHT]}...`); LISTS = await api("/api/fetch?" + q2() + (how === "cached" ? "&cached=1" : ""), { method: "POST" }); }
+    else LISTS = await api("/api/list?" + q2());
+    if (LISTS.mode && LISTS.mode !== MODE) {
+      applyMode(LISTS.mode);
+      const [l, r] = keptSides();
+      if (l !== LEFT || r !== RIGHT) { applySides(l, r); return loadAll(how, true); }
     }
+    $("#info").innerHTML = `${NAMES[LEFT]}: <b>${esc(LISTS.source_left)}</b><br>&rarr; ${NAMES[RIGHT]}: <b>${esc(LISTS.source_right)}</b>`;
     if (LISTS.error) await alertBox("Problems", `<pre>${esc(LISTS.error)}</pre>`);
-    const all = [...new Set([...LISTS.soc, ...LISTS.sbc])].filter(r => !ignored(r))
+    const all = [...new Set([...LISTS.left, ...LISTS.right])].filter(r => !ignored(r))
       .sort((a, b) => (b === OVR()) - (a === OVR()) || (a.includes("/") - b.includes("/")) || a.localeCompare(b));
     FILES = {}; EDIT = null; MERGE = null; OPEN = null;
     let i = 0;
     for (const rel of all) {
       busy(`Reading files ${++i}/${all.length}`);
-      const soc = LISTS.soc.includes(rel) ? await api("/api/file?side=soc&path=" + encodeURIComponent(rel)) : null;
-      const sbc = LISTS.sbc.includes(rel) ? await api("/api/file?side=sbc&path=" + encodeURIComponent(rel)) : null;
-      FILES[rel] = { soc, orig: sbc, work: sbc, dirty: false };
+      const get = side => api("/api/file?side=" + side + "&path=" + encodeURIComponent(rel));
+      const left = LISTS.left.includes(rel) ? await get(LEFT) : null;
+      const right = LISTS.right.includes(rel) ? await get(RIGHT) : null;
+      FILES[rel] = { left, orig: right, work: right, dirty: false };
     }
   } catch (e) { busy(); await alertBox("Error", esc(e.message)); return; }
   busy();
   renderFiles();
   if (CUR && FILES[CUR]) renderFile(CUR); else { CUR = null; $("#view").innerHTML = `<div class="empty">${Object.keys(FILES).length ? "Pick a file" : "No files"}</div>`; }
-  await autoInclude();
+  if (LEFT === "repo" && RIGHT === RUNS()) await autoInclude();
   try { await runCheck(); if (CUR && FILES[CUR]) renderFile(CUR); } catch (e) {}
 }
 
@@ -514,10 +573,9 @@ function renderFiles() {
     const n = Object.keys(FILES).filter(r => FILES[r].dirty).length, b = $("#bSaveAll");
     b.hidden = !n;
     b.textContent = `Save all (${n})`;
-    if (MODE === "soc") relabel(b);
   }
   const rels = Object.keys(FILES).filter(r => !ignored(r) || FILES[r].extra).sort((a, b) => (b === OVR()) - (a === OVR()));
-  if (!LISTS || (!rels.length && !LISTS.sbc.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
+  if (!LISTS || (!rels.length && !LISTS.right.length)) { el.innerHTML = `<div class="empty">No files: press <b>Check diff</b></div>`; return; }
   const o = overrideState();
   let h = o.exists ? "" : `<div class="ftools"><button class="primary" id="bOvr">+ Add ${esc(OVR())}</button></div>`;
   if (VALID && (VALID.errors || VALID.warns))
@@ -547,26 +605,27 @@ function renderFile(rel) {
   setTimeout(() => addProblemsPanel(rel), 0);
   if (f.work == null) {
     const so = socOnlyFile(rel);
-    v.innerHTML = head + `</div><p>${so ? "<b>SoC-only file</b> by rules: normally not used on the SBC." : "This file exists only on the SoC."}</p>
-      <button class="primary" id="bAddFile">Add to SBC...</button><pre>${esc(f.soc)}</pre>`;
+    v.innerHTML = head + `</div><p>${so ? "<b>SoC-only file</b> by rules: normally not used on the SBC." : "This file exists only on the @L@."}</p>
+      <button class="primary" id="bAddFile">Add to @R@...</button><pre>${esc(f.left)}</pre>`;
     $("#bAddFile").onclick = () => addFile(rel);
     return;
   }
-  if (f.soc == null) {
+  if (f.left == null) {
     const what = rel === OVR() ? "Your override file: what you put here wins over the OpenCreator files (included last in printer.cfg)."
-      : f.orig == null ? "New file, not saved on the SBC yet." : "This file exists only on the SBC (your own, or not in the SoC config).";
+      : f.orig == null ? "New file, not saved on the @R@ yet." : "This file exists only on the @R@.";
     v.innerHTML = head + (f.dirty ? `<span class="dirty">&#9679; modified, not saved</span>` : "") + `</div><p>${what}</p>
-      <button class="primary" id="bEdit">Edit</button> <button id="bSaveF" ${f.dirty ? "" : "disabled"}>Save to SBC...</button>
-      <button class="danger" id="bDelFile">Delete from SBC...</button><pre>${esc(f.work)}</pre>`;
+      <button class="primary" id="bEdit">Edit</button> <button id="bSaveF" ${f.dirty ? "" : "disabled"}>Save to @R@...</button>
+      ${LEFT !== "repo" && f.orig != null ? `<button id="bBack">&larr; Copy file to @L@...</button> ` : ""}<button class="danger" id="bDelFile">Delete from @R@...</button><pre>${esc(f.work)}</pre>`;
     $("#bEdit").onclick = () => { EDIT = rel; MERGE = null; renderFile(rel); };
     $("#bSaveF").onclick = () => saveFile(rel);
     $("#bDelFile").onclick = () => deleteFile(rel);
+    if ($("#bBack")) $("#bBack").onclick = () => copyBack(rel);
     return;
   }
   const { rows, B } = analyze(rel);
   let html = head + (f.dirty ? `<span class="dirty">&#9679; modified, not saved</span>` : "") +
-    `<span style="flex:1"></span><button id="bEdit">Edit SBC file</button><button id="bRevert" ${f.dirty ? "" : "disabled"}>Revert</button>
-     <button class="primary" id="bSave" ${f.dirty ? "" : "disabled"}>Save to SBC...</button></div>` + legend();
+    `<span style="flex:1"></span>${LEFT === "repo" ? "" : `<button id="bBack" title="Inverts the two sides, then copies this file">&larr; Copy file to @L@...</button>`}<button id="bWhole">Copy file to @R@ &rarr;...</button><button id="bEdit">Edit @R@ file</button><button id="bRevert" ${f.dirty ? "" : "disabled"}>Revert</button>
+     <button class="primary" id="bSave" ${f.dirty ? "" : "disabled"}>Save to @R@...</button></div>` + legend();
   html += `<table class="sec">`;
   rows.forEach((r, i) => {
     const [cls, txt] = ST[r.st];
@@ -583,10 +642,26 @@ function renderFile(rel) {
       <td class="st">${txt}</td><td class="act">${act}</td></tr>`;
     if (OPEN === r.key) html += `<tr><td colspan="4"><div class="merge" id="mergeBox"></div></td></tr>`;
   });
-  if (B.save.length) html += `<tr><td><span class="dot s-rule"></span></td><td class="name">SAVE_CONFIG block</td><td class="st">SBC calibration, never touched</td><td></td></tr>`;
+  const cal = calibRows(rel);
+  if (cal.length) {
+    html += `<tr class="shead" id="calib"><td></td><td>Calibrations (SAVE_CONFIG)</td><td></td><td class="act">${cal.some(c => c.a && c.st !== "same") ? `<button id="bCalAll">Copy all to @R@...</button>` : ""}</td></tr>`;
+    cal.forEach((c, i) => {
+      const [cls, txt] = ST[c.st];
+      html += `<tr><td><span class="dot ${cls}"></span></td><td class="name">[${esc(c.header)}]</td><td class="st">${txt}</td><td class="act"><button data-cal="view" data-i="${i}">${c.a && c.b ? "Compare" : "View"}</button>${
+        c.a && c.st !== "same" ? `<button data-cal="copy" data-i="${i}">Copy...</button>` : ""}${!c.a ? `<button class="danger" data-cal="del" data-i="${i}">Delete...</button>` : ""}</td></tr>`;
+    });
+  } else if (B.save.length) html += `<tr><td><span class="dot s-rule"></span></td><td class="name">SAVE_CONFIG block</td><td class="st">calibration of the @R@: compared only between SoC and SBC</td><td></td></tr>`;
   html += `</table>`;
   v.innerHTML = html;
   $("#bSave").onclick = () => saveFile(rel);
+  $("#bWhole").onclick = () => copyWhole(rel);
+  if ($("#bBack")) $("#bBack").onclick = () => copyBack(rel);
+  if ($("#bCalAll")) $("#bCalAll").onclick = () => calibCopy(rel, cal.filter(c => c.a && c.st !== "same"));
+  v.querySelectorAll("[data-cal]").forEach(b => b.onclick = () => {
+    const c = cal[+b.dataset.i];
+    if (b.dataset.cal === "copy") calibCopy(rel, [c]); else if (b.dataset.cal === "del") calibDelete(rel, c);
+    else alertBox("[" + c.header + "]", `${c.a && c.b ? "- on the @R@ now, + on the @L@" : c.a ? "Only on the @L@" : "Only on the @R@"}${unifiedHtml(c.b ? c.b.lines : [], c.a ? c.a.lines : [])}`);
+  });
   $("#bEdit").onclick = () => { EDIT = rel; OPEN = null; MERGE = null; renderFile(rel); };
   $("#bRevert").onclick = async () => { if (await confirmBox("Revert", "Drop all changes to this file?", "Revert", "danger")) { f.work = f.orig; f.dirty = false; OPEN = null; renderFiles(); renderFile(rel); } };
   v.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => rowAction(rel, rows[+b.dataset.i], b.dataset.a));
@@ -598,7 +673,113 @@ function renderFile(rel) {
   if (OPEN) { const r = rows.find(x => x.key === OPEN); if (r) renderMerge(rel, r); }
 }
 
+/* ---------------- calibrations: the SAVE_CONFIG block, section by section (only SoC <-> SBC: those of the repo are not of this printer) ---- */
+function parseSave(lines) {
+  const secs = [];
+  let first = lines.findIndex(l => /^#\*#\s*\[/.test(l));
+  if (first < 0) first = lines.length;
+  for (const l of lines.slice(first)) {
+    const m = /^#\*#\s*\[([^\]]+)\]/.exec(l);
+    if (m) secs.push({ header: m[1].trim(), key: normKey(m[1]), lines: [l] }); else secs[secs.length - 1].lines.push(l);
+  }
+  for (const x of secs) while (x.lines.length > 1 && /^(#\*#)?\s*$/.test(x.lines[x.lines.length - 1])) x.lines.pop();
+  return { head: lines.slice(0, first), secs };
+}
+function joinSave(p) {
+  if (!p.secs.length) return p.head;
+  const head = p.head.slice();
+  while (head.length && /^(#\*#)?\s*$/.test(head[head.length - 1])) head.pop();
+  return [...head, ...p.secs.flatMap(x => ["#*#", ...x.lines])];
+}
+function calibRows(rel) {
+  const f = FILES[rel];
+  if (LEFT === "repo" || rel !== "printer.cfg" || !f || f.left == null || f.work == null) return [];
+  const a = parseSave(parseCfg(f.left).save).secs, b = parseSave(parseCfg(f.work).save).secs;
+  const val = x => x.lines.map(l => l.replace(/^#\*#/, "").trim().replace(/\s+/g, " ")).join("\n");
+  const rows = a.map(x => {
+    const y = b.find(z => z.key === x.key) || null;
+    return { header: x.header, key: x.key, a: x, b: y, st: !y ? "add" : val(x) === val(y) ? "same" : "diff" };
+  });
+  for (const y of b) if (!a.some(x => x.key === y.key)) rows.push({ header: y.header, key: y.key, a: null, b: y, st: "sbconly" });
+  return rows;
+}
+function putCalib(B, A, rows) {
+  const p = parseSave(B.save);
+  if (!p.head.length) {
+    p.head = parseSave(A.save).head;
+    const last = B.secs.length ? B.secs[B.secs.length - 1].lines : B.pre;
+    if (last.length && !isBlank(last[last.length - 1])) last.push("");
+  }
+  for (const r of rows) {
+    const i = p.secs.findIndex(x => x.key === r.key);
+    if (i >= 0) p.secs[i] = r.a; else p.secs.push(r.a);
+  }
+  B.save = joinSave(p);
+}
+const CALNOTE = () => RIGHT === RUNS() ? `<div class="wl">&#9888; After the save restart Klipper <b>at once</b>: it still has the old values in memory, and a SAVE_CONFIG before the restart writes them back.</div>` : "";
+async function calibCopy(rel, rows) {
+  const html = rows.map(r => `<p><b>[${esc(r.header)}]</b></p>` + unifiedHtml(r.b ? r.b.lines : [], r.a.lines)).join("");
+  if (!await confirmBox("Copy calibrations: @L@ \u2192 @R@", `Changes (- on the @R@ now, + from the @L@):${html}${CALNOTE()}<p>Changes the working copy only: <b>Save to @R@</b> writes the file.</p>`, "Copy")) return;
+  applyB(rel, B => putCalib(B, parseCfg(FILES[rel].left), rows));
+}
+async function calibDelete(rel, r) {
+  if (!await confirmBox(`Delete calibration [${r.header}]`, `Remove from the @R@ copy:<pre>${esc(r.b.lines.join("\n"))}</pre>${CALNOTE()}`, "Delete", "danger")) return;
+  applyB(rel, B => { const p = parseSave(B.save); p.secs = p.secs.filter(x => x.key !== r.key); B.save = joinSave(p); });
+}
+
+/* ---------------- a whole file at once ---------------- */
+async function copyWhole(rel) {
+  const f = FILES[rel], { rows } = analyze(rel), cal = calibRows(rel).filter(c => c.a && c.st !== "same");
+  const own = r => r.a && r.b && [...core(r.a), ...core(r.b)].some(roLine);
+  const put = rows.filter(r => ["diff", "tunnel", "comments", "add"].includes(r.st) && !own(r));
+  // "tunnel": already the same once the paths are translated
+  const todo = put.filter(r => r.st !== "tunnel"), extra = rows.filter(r => r.st === "sbconly"), skipped = rows.filter(r => own(r) && r.st === "diff");
+  if (!todo.length && !extra.length && !cal.length) { await alertBox("Copy " + rel, "Nothing to copy: the two files are already aligned."); return; }
+  const names = l => `<pre>${l.map(r => esc(r.top ? r.key : "[" + (r.a || r.b).header + "]")).join("\n")}</pre>`;
+  let doCal = false, doDel = false;
+  const html = `${todo.length ? "<p>Copied from the @L@ to the @R@:</p>" + names(todo) : "<p>No section to copy.</p>"}
+    ${skipped.length ? "<p>Left as they are (they hold read-only lines, see Settings):</p>" + names(skipped) : ""}
+    ${extra.length ? `<p><label><input type="checkbox" id="wDel"> also delete what is only on the @R@:</label></p>` + names(extra) : ""}
+    ${cal.length ? `<p><label><input type="checkbox" id="wCal"> also the calibrations (SAVE_CONFIG):</label></p>` + names(cal) + CALNOTE() : ""}
+    <p>Changes the working copy only: <b>Save to @R@</b> shows every line and writes the file.</p>`;
+  if (!await modal("Copy " + rel + ": @L@ \u2192 @R@", html, [["Cancel", false], ["Copy", true, "primary"]], body => {
+    const d = body.querySelector("#wDel"), c = body.querySelector("#wCal");
+    if (d) d.onchange = () => doDel = d.checked;
+    if (c) c.onchange = () => doCal = c.checked;
+  })) return;
+  OPEN = null; MERGE = null;
+  applyB(rel, B => {
+    const A = parseCfg(f.left);
+    for (const r of todo) if (r.top) B.pre = [...keepOut(xform(core(r.a), ""))].concat(r.a.lines.length ? [""] : []); else putSection(B, A, r, keepOut(xform(core(r.a), r.key)));
+    if (doDel) B.secs = B.secs.filter(x => !extra.some(r => r.b.key === x.key));
+    if (doCal) putCalib(B, A, cal);
+  });
+}
+/* the other way for this file: the sides are inverted, then it is copied */
+async function copyBack(rel) {
+  if (!await changeSides(RIGHT, LEFT)) return;
+  if (!FILES[rel] || FILES[rel].left == null) return;
+  CUR = rel; renderFiles(); renderFile(rel);
+  if (FILES[rel].work == null) await addFile(rel); else await copyWhole(rel);
+}
+
 /* ---------------- section actions (on the working copy) ---------------- */
+/* writes the section of row r on the right: in the place of the old one, or after the closest previous section of the left */
+function putSection(B, A, r, lines) {
+  const i = r.b ? B.secs.findIndex(s => s.key === r.b.key) : -1;
+  if (i >= 0) { B.secs[i] = blockFrom(lines, tail(B.secs[i])); return; }
+  const ai = A.secs.findIndex(s => s.key === r.a.key);
+  let pos = -1;
+  for (let k = ai - 1; k >= 0 && pos < 0; k--) pos = B.secs.findIndex(s => s.key === A.secs[k].key);
+  if (pos < 0) {
+    for (let k = ai + 1; k < A.secs.length && pos < 0; k++) { const q = B.secs.findIndex(s => s.key === A.secs[k].key); if (q >= 0) { pos = q - 1; break; } }
+    if (pos < 0 && !A.secs.slice(ai + 1).some(x => B.secs.some(s => s.key === x.key))) pos = B.secs.length - 1;
+  }
+  const prev = pos >= 0 ? B.secs[pos] : null;
+  if (prev && !isBlank(prev.lines[prev.lines.length - 1])) prev.lines.push("");
+  if (!prev && B.pre.length && !isBlank(B.pre[B.pre.length - 1])) B.pre.push("");
+  B.secs.splice(pos + 1, 0, blockFrom(lines, [""]));
+}
 function applyB(rel, mutate) {
   const f = FILES[rel];
   const B = parseCfg(f.work);
@@ -613,36 +794,17 @@ async function rowAction(rel, r, a) {
   if (a === "add" || a === "rep") {
     const lines = keepOut(xform(core(r.a), r.key));
     const ws = scan(lines, RULES._soc);
-    const extra = r.st === "soconly" ? warnHtml([{ n: 1, text: "[" + r.a.header + "]", msg: "SoC-only section by rules: it may not work on the SBC" }], "SoC-only section") : "";
-    const what = a === "add" ? "Add to the SBC copy" : "Replace the SBC version with the SoC one (tunnel rules applied)";
+    const extra = r.st === "soconly" ? warnHtml([{ n: 1, text: "[" + r.a.header + "]", msg: "@L@ only section by rules: it may not work on the @R@" }], "@L@ only section") : "";
+    const what = a === "add" ? "Add to the @R@ copy" : "Replace the @R@ version with the @L@ one (paths translated)";
     if (!await confirmBox(`${a === "add" ? "Add" : "Replace"} [${r.a.header}]`,
-      `${what}:${extra}${warnHtml(ws, "Contains SoC-specific content")}<pre>${esc(lines.join("\n"))}</pre>${a === "rep" ? `Current SBC version:<pre>${esc(core(r.b).join("\n"))}</pre>` : ""}
-       <p class="dim">Changes the working copy only: <b>Save to SBC</b> writes the file.</p>`, a === "add" ? "Add" : "Replace", ws.length || extra ? "danger" : "primary")) return;
-    applyB(rel, B => {
-      if (a === "rep") {
-        const i = B.secs.findIndex(s => s.key === r.b.key);
-        B.secs[i] = blockFrom(lines, tail(B.secs[i]));
-      } else {
-        // after the closest previous SoC section that exists on the SBC
-        const A = parseCfg(FILES[rel].soc);
-        const ai = A.secs.findIndex(s => s.key === r.a.key);
-        let pos = -1;
-        for (let k = ai - 1; k >= 0 && pos < 0; k--) pos = B.secs.findIndex(s => s.key === A.secs[k].key);
-        if (pos < 0) {
-          for (let k = ai + 1; k < A.secs.length && pos < 0; k++) { const q = B.secs.findIndex(s => s.key === A.secs[k].key); if (q >= 0) pos = q - 1; }
-          if (pos < 0 && !B.secs.length) pos = -1; else if (pos < 0) pos = B.secs.length - 1;
-        }
-        const prev = pos >= 0 ? B.secs[pos] : null;
-        if (prev && !isBlank(prev.lines[prev.lines.length - 1])) prev.lines.push("");
-        if (!prev && B.pre.length && !isBlank(B.pre[B.pre.length - 1])) B.pre.push("");
-        B.secs.splice(pos + 1, 0, blockFrom(lines, [""]));
-      }
-    });
+      `${what}:${extra}${warnHtml(ws, "Contains paths or devices of the @L@")}<pre>${esc(lines.join("\n"))}</pre>${a === "rep" ? `Current @R@ version:<pre>${esc(core(r.b).join("\n"))}</pre>` : ""}
+       <p class="dim">Changes the working copy only: <b>Save to @R@</b> writes the file.</p>`, a === "add" ? "Add" : "Replace", ws.length || extra ? "danger" : "primary")) return;
+    applyB(rel, B => putSection(B, parseCfg(FILES[rel].left), r, lines));
     return;
   }
   if (a === "del") {
-    const ws = r.st === "sbcrule" ? warnHtml([{ n: 1, text: "[" + r.b.header + "]", msg: "SBC-specific section by rules: the tunnel may need it" }], "SBC-specific section") : "";
-    if (!await confirmBox(`Delete [${r.b.header}]`, `Remove from the SBC copy:${ws}<pre>${esc(core(r.b).join("\n"))}</pre>`, "Delete", "danger")) return;
+    const ws = r.st === "sbcrule" ? warnHtml([{ n: 1, text: "[" + r.b.header + "]", msg: "@R@ only section by rules: it may need it" }], "@R@ only section") : "";
+    if (!await confirmBox(`Delete [${r.b.header}]`, `Remove from the @R@ copy:${ws}<pre>${esc(core(r.b).join("\n"))}</pre>`, "Delete", "danger")) return;
     applyB(rel, B => { B.secs = B.secs.filter(s => s.key !== r.b.key); });
   }
 }
@@ -667,7 +829,7 @@ function rowClass(r) {
 function renderMerge(rel, r) {
   const box = $("#mergeBox");
   if (r.st === "pair") {
-    box.innerHTML = `<div class="hdr2"><div>SoC [${esc(r.a.header)}]</div><div>SBC [${esc(r.b.header)}] (tunnel equivalent, kept)</div></div>
+    box.innerHTML = `<div class="hdr2"><div>@L@ [${esc(r.a.header)}]</div><div>@R@ [${esc(r.b.header)}] (tunnel equivalent, kept)</div></div>
       <table class="dtab"><tr><td><pre>${esc(core(r.a).join("\n"))}</pre></td><td><pre>${esc(core(r.b).join("\n"))}</pre></td></tr></table>`;
     return;
   }
@@ -679,19 +841,19 @@ function renderMerge(rel, r) {
   box.className = "bc";
   if (r.st === "ro") {
     MERGE.ro = true;
-    box.innerHTML = `<div class="tb"><span class="hint"><span class="dot s-ro"></span><b>Read-only</b>: SoC and SBC are different here on purpose, so nothing can be copied or edited. The list is in <b>Settings</b>.</span>
+    box.innerHTML = `<div class="tb"><span class="hint"><span class="dot s-ro"></span><b>Read-only</b>: the two sides are different here on purpose, so nothing can be copied or edited. The list is in <b>Settings</b>.</span>
       <button id="bcClose">Close</button></div>
-      <div class="cap"><div>SoC (tunnel rules applied)</div><div>SBC</div></div><div id="bcBody"></div>`;
+      <div class="cap"><div>@L@ (paths translated)</div><div>@R@</div></div><div id="bcBody"></div>`;
     drawBC();
     $("#bcClose").onclick = () => { OPEN = null; MERGE = null; renderFile(rel); };
     footButtons(box);
     return;
   }
   box.innerHTML = `<div class="tb">
-      <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click on SoC: <b>Copy to SBC</b>. Double-click a line to edit it (Enter = new line, Esc = done).</span>
-      <button id="bcUndo">Undo</button><button id="bcRealign">Realign</button><button id="bcAll">All SoC &rarr; SBC</button>
-      <button id="bcClose">Close</button>${r.top ? "" : `<button id="bcOvr">Save to ${esc(OVR())}...</button>`}<button class="primary" id="bcApply">Apply to SBC copy...</button></div>
-    <div class="cap"><div>SoC (tunnel rules applied; edits here are not saved)</div><div>SBC (result)</div></div>
+      <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click on the left: <b>Copy to @R@</b>. Double-click a line to edit it (Enter = new line, Esc = done).</span>
+      <button id="bcUndo">Undo</button><button id="bcRealign">Realign</button><button id="bcAll">All @L@ &rarr; @R@</button>
+      <button id="bcClose">Close</button>${r.top ? "" : `<button id="bcOvr">Save to ${esc(OVR())}...</button>`}<button class="primary" id="bcApply">Apply to @R@ copy...</button></div>
+    <div class="cap"><div>@L@ (paths translated; edits here are not saved)</div><div>@R@ (result)</div></div>
     <div id="bcBody"></div>`;
   drawBC();
   $("#bcUndo").onclick = () => { if (MERGE.undo.length) { MERGE.rows = MERGE.undo.pop(); clearSel(); drawBC(); } };
@@ -700,16 +862,16 @@ function renderMerge(rel, r) {
     MERGE.rows = alignRows(MERGE.rows.filter(x => x.l !== null).map(x => x.l), MERGE.rows.filter(x => x.r !== null).map(x => x.r));
     clearSel(); drawBC();
   };
-  $("#bcAll").onclick = () => copyToSbc(MERGE.rows.map((_, k) => k));
+  $("#bcAll").onclick = () => copyToRight(MERGE.rows.map((_, k) => k));
   $("#bcClose").onclick = () => { OPEN = null; MERGE = null; renderFile(rel); };
   if ($("#bcOvr")) $("#bcOvr").onclick = () => saveToOverride(rel, r, MERGE.rows.filter(x => x.r !== null).map(x => x.r));
   $("#bcApply").onclick = async () => {
     const lines = MERGE.rows.filter(x => x.r !== null).map(x => x.r);
     while (lines.length && isBlank(lines[lines.length - 1])) lines.pop();
-    if (!r.top && lines.length && !lines.some(l => HDR_RE.test(l))) { await alertBox("Missing header", "The SBC side must keep the [section] line."); return; }
+    if (!r.top && lines.length && !lines.some(l => HDR_RE.test(l))) { await alertBox("Missing header", "The @R@ side must keep the [section] line."); return; }
     const ws = scan(lines, RULES._soc);
-    const what = !lines.length ? "<p><b>The SBC side is empty: the section is removed.</b></p>" : `<pre>${esc(lines.join("\n"))}</pre>`;
-    if (!await confirmBox("Apply", `${warnHtml(ws, "Result contains SoC-specific content")}${what}<p>Changes the working copy only: <b>Save to SBC</b> writes the file.</p>`, "Apply", ws.length || !lines.length ? "danger" : "primary")) return;
+    const what = !lines.length ? "<p><b>The @R@ side is empty: the section is removed.</b></p>" : `<pre>${esc(lines.join("\n"))}</pre>`;
+    if (!await confirmBox("Apply", `${warnHtml(ws, "Result contains paths or devices of the @L@")}${what}<p>Changes the working copy only: <b>Save to @R@</b> writes the file.</p>`, "Apply", ws.length || !lines.length ? "danger" : "primary")) return;
     OPEN = null; MERGE = null;
     applyB(rel, B => {
       if (r.top) { B.pre = lines.length ? [...lines, ""] : []; return; }
@@ -747,7 +909,7 @@ function drawBC(focus) {
     const sl = MERGE.sel.l.has(i) ? " sel" : "", sr = MERGE.sel.r.has(i) ? " sel" : "";
     h += `<tr class="${MERGE.mode === "file" ? "" : rowClass(x)}${locked(x) ? " lock" : ""}" data-i="${i}"${locked(x) ? ` title="${ROMSG}"` : ""}>
       <td class="ln${sl}" data-s="l">${x.l !== null ? ++nl : ""}</td>
-      <td class="c l${x.l === null ? " gap" : ""}${untrans(x.l) ? " nocp" : ""}${sl}" data-s="l" spellcheck="false"${untrans(x.l) ? ` title="${NOCOPY}"` : ""}>${x.l !== null ? esc(x.l) : ""}</td>
+      <td class="c l${x.l === null ? " gap" : ""}${untrans(x.l) ? " nocp" : ""}${sl}" data-s="l" spellcheck="false"${untrans(x.l) ? ` title="${NOCOPY()}"` : ""}>${x.l !== null ? esc(x.l) : ""}</td>
       <td class="mid"></td>
       <td class="ln${sr}" data-s="r">${x.r !== null ? ++nr : ""}</td>
       <td class="c r${x.r === null ? " gap" : ""}${sr}" data-s="r" spellcheck="false">${x.r !== null ? esc(x.r) : ""}</td></tr>`;
@@ -865,10 +1027,10 @@ function onBCContext(e) {
   const m = document.createElement("div");
   m.id = "ctx";
   const items = side === "l"
-    ? [[`Copy to SBC &rarr; (${idx.length} line${idx.length > 1 ? "s" : ""})`, () => copyToSbc(idx)],
-       ["Copy whole section to SBC &rarr;", () => copyToSbc(MERGE.rows.map((_, k) => k))]]
-    : [[`Delete on SBC (${idx.length} line${idx.length > 1 ? "s" : ""})`, () => deleteSbc(idx)],
-       ["Insert empty line below", () => insertSbc(idx[idx.length - 1])]];
+    ? [[`Copy to @R@ &rarr; (${idx.length} line${idx.length > 1 ? "s" : ""})`, () => copyToRight(idx)],
+       ["Copy whole section to @R@ &rarr;", () => copyToRight(MERGE.rows.map((_, k) => k))]]
+    : [[`Delete on @R@ (${idx.length} line${idx.length > 1 ? "s" : ""})`, () => deleteRight(idx)],
+       ["Insert empty line below", () => insertRight(idx[idx.length - 1])]];
   m.innerHTML = items.map((it, k) => `<div data-k="${k}">${it[0]}</div>`).join("");
   m.style.left = Math.min(e.clientX, innerWidth - 230) + "px";
   m.style.top = Math.min(e.clientY, innerHeight - 90) + "px";
@@ -877,21 +1039,21 @@ function onBCContext(e) {
 }
 document.addEventListener("mousedown", e => { if (!e.target.closest("#ctx")) closeCtx(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeCtx(); });
-function copyToSbc(idx) {
+function copyToRight(idx) {
   snap();
   let skip = 0, ro = 0;
   idx.forEach(k => { const x = MERGE.rows[k]; if (locked(x)) { if (x.l !== x.r) ro++; } else if (untrans(x.l)) { if (x.l !== x.r) skip++; } else x.r = x.l; });
   dropEmpty(); clearSel(); drawBC();
-  if (skip || ro) alertBox("Not copied", [skip ? `${skip} line(s): ${NOCOPY}.` : "", ro ? `${ro} line(s): ${ROMSG}.` : ""].filter(Boolean).join("<br>"));
+  if (skip || ro) alertBox("Not copied", [skip ? `${skip} line(s): ${NOCOPY()}.` : "", ro ? `${ro} line(s): ${ROMSG}.` : ""].filter(Boolean).join("<br>"));
 }
-function deleteSbc(idx) {
+function deleteRight(idx) {
   snap();
   const keep = idx.filter(k => locked(MERGE.rows[k]));
   idx.forEach(k => { if (!keep.includes(k)) MERGE.rows[k].r = null; });
   dropEmpty(); clearSel(); drawBC();
   if (keep.length) alertBox("Not deleted", `${keep.length} line(s): ${ROMSG}.`);
 }
-function insertSbc(k) {
+function insertRight(k) {
   snap();
   MERGE.rows.splice(k + 1, 0, { l: null, r: "" });
   clearSel(); drawBC({ i: k + 1, s: "r" });
@@ -951,7 +1113,7 @@ function onBCPaste(e) {
   drawBC({ i: i + add.length, s: side, at: t[t.length - 1].length });
 }
 
-/* ---------------- SBC file editor (single pane, same mouse/keys as compare) ---------------- */
+/* ---------------- file editor of the right side (single pane, same mouse/keys as compare) ---------------- */
 function renderEditor(rel) {
   const f = FILES[rel], v = $("#view");
   const P = parseCfg(f.work);
@@ -964,10 +1126,10 @@ function renderEditor(rel) {
     if (!rows.length) rows.push({ l: null, r: "" });
     MERGE = { rel, key: "__file__", mode: "file", save, rows, sel: { l: new Set(), r: new Set() }, anchor: { l: 0, r: 0 }, undo: [] };
   }
-  v.innerHTML = `<div class="fhead"><h2>${esc(rel)}</h2><span class="dirty">editing the SBC file</span></div>
+  v.innerHTML = `<div class="fhead"><h2>${esc(rel)}</h2><span class="dirty">editing the @R@ file</span></div>
     <div class="bc" id="mergeBox"><div class="tb">
       <span class="hint">Click / drag / Ctrl / Shift: select lines; right-click: delete or insert lines. Double-click a line to edit it (Enter = new line, Esc = done).</span>
-      <button id="bcUndo">Undo</button><button id="bcClose">Close</button><button class="primary" id="bcSaveFile">Save to SBC...</button></div>
+      <button id="bcUndo">Undo</button><button id="bcClose">Close</button><button class="primary" id="bcSaveFile">Save to @R@...</button></div>
       <div id="bcBody"></div>
       ${save.length ? `<div class="cap"><div>+ SAVE_CONFIG block (${save.length} lines): kept as it is</div></div>` : ""}</div>`;
   drawBC();
@@ -1014,7 +1176,7 @@ function joinRel(dir, p) {
   return out.join("/");
 }
 function dirOf(rel) { const i = rel.lastIndexOf("/"); return i < 0 ? "" : rel.slice(0, i); }
-// every [include ...] on the SBC that names rel exactly (paths relative to the including file)
+// every [include ...] on the right side that names rel exactly (paths relative to the including file)
 function includesOf(rel) {
   const exact = [], glob = [];
   for (const [inc, f] of Object.entries(FILES)) {
@@ -1070,21 +1232,21 @@ async function autoInclude() {
 }
 async function setupOverride() {
   const o = overrideState(), ovr = OVR();
-  if (!o.hasPrinter) { await alertBox(ovr, "printer.cfg not found on the SBC: press Check diff."); return false; }
+  if (!o.hasPrinter) { await alertBox(ovr, "printer.cfg not found on the @R@: press Check diff."); return false; }
   const p = FILES["printer.cfg"];
   if (p.dirty) { await alertBox(ovr, "printer.cfg has unsaved changes: save or revert them first."); return false; }
   const newOvr = `# ${ovr}: your own settings. Included last in printer.cfg, so they win over the\n# OpenCreator files and updates never conflict with them. Only list what you change.\n# Don't put calibration values here (PID, z_offset, input shaper, bed mesh): SAVE_CONFIG stores them.\n`;
   const wi = o.included ? null : withInclude(p.work);
   const newPrinter = wi && wi.added.length ? wi.text : null;
   let html = "";
-  if (!o.exists) html += `<p>Create <b>${esc(ovr)}</b> on the SBC:</p><pre>${esc(newOvr)}</pre>`;
+  if (!o.exists) html += `<p>Create <b>${esc(ovr)}</b> on the @R@:</p><pre>${esc(newOvr)}</pre>`;
   if (newPrinter) html += `<p>Add to <b>printer.cfg</b>, just above the SAVE_CONFIG block: <code>${esc(wi.added.join(" + "))}</code>${wi.added.length > 1 ? " (<code>[include plugins/*.cfg]</code> is missing too: oc-plugin links its plugins there)" : ""}.</p>` +
     unifiedHtml(p.work.replace(/\n$/, "").split("\n"), newPrinter.replace(/\n$/, "").split("\n"));
   if (!html) return true;
   if (!await confirmBox("Set up " + ovr, html + "<p>Backups are made first. Restart Klipper afterwards.</p>", "Do it")) return false;
   if (!o.exists) {
     if (!await doSave(ovr, newOvr)) return false;
-    FILES[ovr] = Object.assign(FILES[ovr] || { soc: null }, { orig: newOvr, work: newOvr, dirty: false });
+    FILES[ovr] = Object.assign(FILES[ovr] || { left: null }, { orig: newOvr, work: newOvr, dirty: false });
   }
   if (newPrinter) {
     if (!await doSave("printer.cfg", newPrinter)) return false;
@@ -1126,7 +1288,7 @@ async function saveToOverride(rel, r, result) {
   const lines = result.slice();
   while (lines.length && isBlank(lines[lines.length - 1])) lines.pop();
   const hi = lines.findIndex(l => HDR_RE.test(l));
-  if (hi < 0) { await alertBox("Missing header", "The SBC side must keep the [section] line."); return; }
+  if (hi < 0) { await alertBox("Missing header", "The @R@ side must keep the [section] line."); return; }
   const header = lines[hi], key = normKey(HDR_RE.exec(header)[1]);
   if (!overrideState().exists || !overrideState().included) { if (!await setupOverride()) return; }
   const isMacro = /^gcode_macro\b/.test(key);
@@ -1146,7 +1308,7 @@ async function saveToOverride(rel, r, result) {
     ${calib.length ? `<div class="wl">&#9888; SAVE_CONFIG stores <b>${esc(calib.join(", "))}</b> of this section in printer.cfg, and refuses to save an option that comes from an included file.<br>
       <label><input type="checkbox" id="ovrCal" checked> leave them out (recommended)</label></div>` : ""}
     ${isMacro ? `<p style="color:var(--dim)">A macro is written whole: its gcode is one option.</p>` : ""}
-    <p><span id="ovrN"></span> option(s):</p><pre id="ovrPrev"></pre>${warnHtml(scan(lines, RULES._soc), "Contains SoC-specific content")}`;
+    <p><span id="ovrN"></span> option(s):</p><pre id="ovrPrev"></pre>${warnHtml(scan(lines, RULES._soc), "Contains paths or devices of the @L@")}`;
   const ok = await modal("Save to " + ovr, html, [["Cancel", false], ["Save to " + ovr, true, "primary"]], body => {
     const o = body.querySelector("#ovrOnly"), c = body.querySelector("#ovrCal");
     if (o) o.onchange = () => { onlyChanged = o.checked; preview(body); };
@@ -1175,10 +1337,10 @@ async function saveToOverride(rel, r, result) {
   f.orig = f.work = text; f.dirty = false;
   OPEN = null; MERGE = null;
   renderFiles(); renderFile(rel);
-  await alertBox("Saved", `[${esc(HDR_RE.exec(header)[1])}] saved in ${esc(ovr)}.${res.backup ? "<br>Backup: " + esc(res.backup) : ""}<br>Restart Klipper when you're done.`);
+  await alertBox("Saved", `[${esc(HDR_RE.exec(header)[1])}] saved in ${esc(ovr)}.${res.backup ? "<br>Backup: " + esc(res.backup) : ""}<br>@AFTER@`);
 }
 
-/* ---------------- file actions (write to the SBC) ---------------- */
+/* ---------------- file actions (write to the right side) ---------------- */
 function unifiedHtml(a, b) {
   const items = diffLines(a, b);
   let h = "", ctx = [];
@@ -1194,13 +1356,13 @@ function unifiedHtml(a, b) {
   return `<pre style="white-space:pre-wrap">${h || "(no changes)"}</pre>`;
 }
 async function doSave(rel, text) {
-  busy("Saving " + rel + " on the SBC (backup first)...");
+  busy("Saving " + rel + " on the " + NAMES[RIGHT] + " (backup first)...");
   try {
-    const r = await api("/api/save?path=" + encodeURIComponent(rel), { method: "POST", body: text });
-    if (!RESTORING) SESSION.push({ rel, backup: r.backup || null });
+    const r = await api(onRight("save", rel), { method: "POST", body: text });
+    if (!RESTORING) SESSION.push({ rel, side: RIGHT, backup: r.backup || null });
     delete TEXTCACHE[rel];
     if (r.backup && !LISTS.backups.includes(r.backup)) LISTS.backups.push(r.backup);
-    if (!LISTS.sbc.includes(rel)) LISTS.sbc.push(rel);
+    if (!LISTS.right.includes(rel)) LISTS.right.push(rel);
     busy();
     return r;
   } catch (e) {
@@ -1219,24 +1381,25 @@ async function saveFile(rel) {
   const a = f.orig == null || f.orig === "" ? [] : f.orig.replace(/\n$/, "").split("\n"), b = f.work.replace(/\n$/, "").split("\n");
   const added = diffLines(a, b).flatMap(it => it.eq ? [] : it.sbc);
   const ws = scan(added, RULES._soc);
-  if (!await confirmBox("Save " + rel + " to the SBC", `${warnHtml(ws, "New lines with SoC-specific content")}Changes (- now on SBC, + new):${unifiedHtml(a, b)}
-     <p>The current SBC file is backed up first. Klipper is <b>not</b> restarted.</p>`, "Save to SBC", ws.length ? "danger" : "primary")) return false;
+  if (!await confirmBox("Save " + rel + " to the @R@", `${warnHtml(ws, "New lines with paths or devices of the other machine")}Changes (- now on the @R@, + new):${unifiedHtml(a, b)}
+     <p>The current file is backed up first. Klipper is <b>not</b> restarted.</p>`, "Save to @R@", ws.length ? "danger" : "primary")) return false;
   const r = await doSave(rel, f.work);
   if (!r) return false;
-  f.orig = f.work; f.dirty = false;
+  const cal = RIGHT === RUNS() && parseCfg(f.orig || "").save.join("\n") !== parseCfg(f.work).save.join("\n");
+  f.orig = f.work; f.dirty = false; SERIALS = null;
   renderFiles(); renderFile(rel);
-  await alertBox("Saved", `${esc(rel)} saved on the SBC.${r.backup ? "<br>Backup: " + esc(r.backup) : ""}<br>Restart Klipper when you're done.`);
+  await alertBox("Saved", `${cal ? CALNOTE() : ""}${esc(rel)} saved on the @R@.${r.backup ? "<br>Backup: " + esc(r.backup) : ""}<br>@AFTER@`);
   return true;
 }
 async function addFile(rel) {
   const f = FILES[rel];
-  const P = parseCfg(xformText(f.soc)), left = P.secs.filter(s => roSec(s.key));
+  const P = parseCfg(xformText(f.left)), left = P.secs.filter(s => roSec(s.key));
   P.secs = P.secs.filter(s => !roSec(s.key));
   const text = keepOut(serialize(P).split("\n")).join("\n");
   const ws = scan(text.split("\n"), RULES._soc);
   const so = socOnlyFile(rel) ? warnHtml([{ n: 1, text: rel, msg: "SoC-only file by rules" }], "SoC-only file") : "";
-  if (!await confirmBox("Add " + rel + " to the SBC", `${so}${warnHtml(ws, "Contains SoC-specific content")}${left.length ? `<p>Left out, ${ROMSG}: ${esc(left.map(s => "[" + s.header + "]").join(", "))}</p>` : ""}Tunnel rules applied:<pre>${esc(text)}</pre>
-     <p>Note: a new file is used only if a config includes it.</p>`, "Add to SBC", ws.length || so ? "danger" : "primary")) return;
+  if (!await confirmBox("Add " + rel + " to the @R@", `${so}${warnHtml(ws, "Contains paths or devices of the @L@")}${left.length ? `<p>Left out, ${ROMSG}: ${esc(left.map(s => "[" + s.header + "]").join(", "))}</p>` : ""}Paths translated:<pre>${esc(text)}</pre>
+     <p>Note: a new file is used only if a config includes it.</p>`, "Add to @R@", ws.length || so ? "danger" : "primary")) return;
   const r = await doSave(rel, text);
   if (!r) return;
   f.orig = f.work = text; f.dirty = false;
@@ -1247,7 +1410,7 @@ async function deleteFile(rel) {
   const { exact, glob } = includesOf(rel);
   const dirty = [...new Set(exact.map(x => x.file))].filter(f => FILES[f].dirty);
   if (dirty.length) { await alertBox("Delete " + rel, `These files include ${esc(rel)} and have unsaved changes: save or revert them first.<pre>${esc(dirty.join("\n"))}</pre>`); return; }
-  let html = `<p>Delete <b>${esc(rel)}</b> from the SBC? A backup is made first.</p>`;
+  let html = `<p>Delete <b>${esc(rel)}</b> from the @R@? A backup is made first.</p>`;
   if (exact.length) html += `<div class="wl">&#9888; Klipper would stop with an error on these includes, so they are removed too (backup first):` +
     exact.map(x => `<div>${esc(x.file)}: [${esc(x.sec.header)}]</div>`).join("") + `</div>`;
   if (glob.length) html += `<p style="color:var(--dim)">Also matched by ${glob.map(x => esc(x.file) + ": [" + esc(x.sec.header) + "]").join(", ")}: a wildcard include with no file left is fine for Klipper, kept.</p>`;
@@ -1268,23 +1431,23 @@ async function deleteFile(rel) {
   }
   busy("Deleting...");
   try {
-    const r = await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
-    SESSION.push({ rel, backup: r.backup || null, deleted: true });
+    const r = await api(onRight("delete", rel), { method: "POST" });
+    SESSION.push({ rel, side: RIGHT, backup: r.backup || null, deleted: true });
     if (r.backup) LISTS.backups.push(r.backup);
-    LISTS.sbc = LISTS.sbc.filter(x => x !== rel);
-    if (FILES[rel].soc != null) { FILES[rel].orig = FILES[rel].work = null; FILES[rel].dirty = false; } else delete FILES[rel];
+    LISTS.right = LISTS.right.filter(x => x !== rel);
+    if (FILES[rel].left != null) { FILES[rel].orig = FILES[rel].work = null; FILES[rel].dirty = false; } else delete FILES[rel];
     busy(); CUR = null; EDIT = null; renderFiles();
-    $("#view").innerHTML = `<div class="empty">${esc(rel)} deleted. Backup: ${esc(r.backup || "-")}${done.length ? "<br>Include removed from: " + esc(done.join(", ")) : ""}<br>Restart Klipper when you're done.</div>`;
+    $("#view").innerHTML = `<div class="empty">${esc(rel)} deleted. Backup: ${esc(r.backup || "-")}${done.length ? "<br>Include removed from: " + esc(done.join(", ")) : ""}<br>@AFTER@</div>`;
   } catch (e) { busy(); alertBox("Delete failed", esc(e.message)); }
 }
 
 /* ---------------- config check: everything that stops Klipper, or looks wrong ---------------- */
 let VALID = null, TEXTCACHE = {}, SESSION = [], RESTORING = false;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function sbcText(rel) {
+async function rightText(rel) {
   const f = FILES[rel];
-  if (f && f.orig != null) return f.orig;       // what is on the SBC now (not unsaved edits)
-  if (!(rel in TEXTCACHE)) TEXTCACHE[rel] = await api("/api/file?side=sbc&path=" + encodeURIComponent(rel));
+  if (f && f.orig != null) return f.orig;       // what is on the right side now (not unsaved edits)
+  if (!(rel in TEXTCACHE)) TEXTCACHE[rel] = await api("/api/file?side=" + RIGHT + "&path=" + encodeURIComponent(rel));
   return TEXTCACHE[rel];
 }
 const stripInline = l => l.replace(/\s[#;].*$/, "");
@@ -1392,7 +1555,7 @@ async function checkConfig(getText, files) {
       sec.opts.set(k, opt);
     }
   }
-  if (!sbc.has("printer.cfg")) add("error", "printer.cfg", 0, null, "printer.cfg not found on the SBC", "Klipper cannot start without it.");
+  if (!sbc.has("printer.cfg")) add("error", "printer.cfg", 0, null, "printer.cfg not found on the @R@", "Klipper cannot start without it.");
   else await visit("printer.cfg", [], null);
 
   // checks on the merged config (Klipper merges sections with the same name; the last value wins)
@@ -1444,7 +1607,7 @@ async function checkConfig(getText, files) {
 const SEV = { error: 3, warn: 2, info: 1 };
 async function runCheck() {
   if (!LISTS) return null;
-  VALID = await checkConfig(sbcText, LISTS.sbc);
+  VALID = await checkConfig(rightText, LISTS.right);
   renderFiles();
   return VALID;
 }
@@ -1453,17 +1616,17 @@ function issueHtml(x, i, showFile) {
   return `<div class="iss ${x.sev}"><div class="it">${sevIcon(x.sev)} <b>${showFile ? esc(x.file) + (x.line ? ":" + x.line : "") : x.line ? "line " + x.line : ""}</b>
     ${x.section ? `<span class="isec">[${esc(x.section)}]</span>` : ""} ${esc(x.msg)}
     ${x.hint ? `<div class="hint2">&#8594; ${esc(x.hint)}</div>` : ""}</div>
-    ${x.line || FILES[x.file] ? `<button data-go="${i}">${FILES[x.file] || (LISTS && LISTS.sbc.includes(x.file)) ? "Edit" : "Go"}</button>` : ""}</div>`;
+    ${x.line || FILES[x.file] ? `<button data-go="${i}">${FILES[x.file] || (LISTS && LISTS.right.includes(x.file)) ? "Edit" : "Go"}</button>` : ""}</div>`;
 }
 function bindGo(root, list) { root.querySelectorAll("button[data-go]").forEach(b => b.onclick = () => goIssue(list[+b.dataset.go])); }
 async function goIssue(x) {
   document.querySelectorAll(".modal-bg").forEach(m => m.remove());
-  if (!FILES[x.file] && LISTS && LISTS.sbc.includes(x.file)) {
+  if (!FILES[x.file] && LISTS && LISTS.right.includes(x.file)) {
     // an ignored file (e.g. plugins/): open it anyway, in the editor, to fix the problem
     try {
-      const t = await sbcText(x.file);
-      const soc = LISTS.soc.includes(x.file) ? await api("/api/file?side=soc&path=" + encodeURIComponent(x.file)) : null;
-      FILES[x.file] = { soc, orig: t, work: t, dirty: false, extra: true };
+      const t = await rightText(x.file);
+      const soc = LISTS.left.includes(x.file) ? await api("/api/file?side=" + LEFT + "&path=" + encodeURIComponent(x.file)) : null;
+      FILES[x.file] = { left: soc, orig: t, work: t, dirty: false, extra: true };
       if (/^plugins\//.test(x.file)) await alertBox(x.file, "This file belongs to a plugin (a link made by oc-plugin): Moonraker will not let you save it here. It opens so you can see the problem; fix it in the plugin.");
     } catch (e) { /* falls back to the read-only view below */ }
   }
@@ -1480,7 +1643,7 @@ async function goIssue(x) {
   }
   // a file not in the list (ignored, e.g. a plugin link): show it around the line
   let t = "";
-  try { t = await sbcText(x.file); } catch (e) {}
+  try { t = await rightText(x.file); } catch (e) {}
   const lines = t.split("\n"), a = Math.max(0, x.line - 8), b = Math.min(lines.length, x.line + 8);
   alertBox(x.file, `${issueHtml(x, 0, true).replace(/<button[^>]*>(Go|Edit)<\/button>/, "")}<pre>${lines.slice(a, b).map((l, k) => (a + k + 1 === x.line ? "> " : "  ") + String(a + k + 1).padStart(4) + "  " + esc(l)).join("\n")}</pre>`);
 }
@@ -1492,7 +1655,7 @@ function renderProblems() {
   const list = VALID.issues;
   let h = `<div class="fhead"><h2>Config check</h2><span class="dirty">${VALID.errors} error(s), ${VALID.warns} warning(s), ${list.length - VALID.errors - VALID.warns} note(s)</span>
     <span style="flex:1"></span><button id="bRecheck">Check again</button></div>
-    <p style="color:var(--dim)">Checks the files saved on the SBC (what Klipper reads), following the includes from printer.cfg. Errors stop Klipper at startup.</p>`;
+    <p style="color:var(--dim)">Checks the files saved on the @R@ (what its Klipper reads), following the includes from printer.cfg. Errors stop Klipper at startup.</p>`;
   if (!list.length) h += `<p>&#10004; No problems found.</p>`;
   let last = null;
   list.forEach((x, i) => { if (x.file !== last) { h += `<h3 class="ifile">${esc(x.file)}</h3>`; last = x.file; } h += issueHtml(x, i, false); });
@@ -1516,7 +1679,7 @@ function addProblemsPanel(rel) {
 /* ---------------- Klipper error after a restart ---------------- */
 const KHINTS = [
   [/Option '([^']+)' in section '([^']+)' must be specified/, m => `Add '${m[1]}:' to [${m[2]}].`],
-  [/Section '([^']+)' is not a valid config section/, m => `Klipper has no module for [${m[1]}]: a typo, or a module/plugin that is missing on the SBC. Comment the section out or install the module.`],
+  [/Section '([^']+)' is not a valid config section/, m => `Klipper has no module for [${m[1]}]: a typo, or a module/plugin that is missing on the @R@. Comment the section out or install the module.`],
   [/Option '([^']+)' is not valid in section '([^']+)'/, m => `[${m[2]}] has no option '${m[1]}': a typo, or an option of another Klipper version. Remove or fix it.`],
   [/Include file '([^']+)' does not exist/, m => `Create the file, or remove the include of '${m[1]}'.`],
   [/Recursive include/, () => "Two files include each other: remove one of the includes."],
@@ -1531,7 +1694,7 @@ const KHINTS = [
   [/Multi-line options are not supported|Option '([^']+)' in section '([^']+)' is not a valid literal/, () => "A macro variable is not a valid literal: put text in quotes."]
 ];
 function locateKlipperError(msg) {
-  const out = { hint: "Read the message; the full log is klippy.log on the SBC.", file: null, line: 0, section: null };
+  const out = { hint: "Read the message; the full log is klippy.log on the @R@.", file: null, line: 0, section: null };
   for (const [re, h] of KHINTS) { const m = re.exec(msg); if (m) { out.hint = h(m); break; } }
   const defs = VALID ? VALID.defs : new Map();
   const pe = /parsing errors: (\S+)[\s\S]*?\[line\s*(\d+)\]/.exec(msg);
@@ -1567,17 +1730,19 @@ async function restartAndWatch(force) {
   const st = await waitKlipper();
   busy();
   if (st === "ready") {
-    SESSION = [];
-    await alertBox("Klipper", "&#10004; Klipper restarted and is <b>ready</b>.");
+    SESSION = SESSION.filter(x => x.side !== RUNS());
+    const n = RIGHT === RUNS() ? LISTS.backups.length : 0;
+    if (await modal("Klipper", `&#10004; Klipper restarted and is <b>ready</b>.${n ? `<p>There are ${n} backup file(s) on the @R@. If everything works you can delete them.</p>` : ""}`,
+      [["OK", false], ...(n ? [["Backups...", "b"]] : [])]) === "b") showBackups();
     return;
   }
   let msg = "";
   try { msg = (await api("/api/mr?what=printer_info")).result.state_message || ""; } catch (e) {}
   if (!VALID) { try { await runCheck(); } catch (e) {} }
   const loc = locateKlipperError(msg);
-  const changed = [...new Set(SESSION.map(x => x.rel))];
+  const changed = [...new Set(SESSION.filter(x => x.side === RUNS()).map(x => x.rel))];
   const html = `<div class="wl">&#10006; Klipper did not start (state: <b>${esc(st)}</b>).</div>
-    <pre>${esc(msg || "No message from Klipper (see klippy.log on the SBC).")}</pre>
+    <pre>${esc(msg || "No message from Klipper (see klippy.log on the " + NAMES[RIGHT] + ").")}</pre>
     ${loc.file ? `<p><b>Where:</b> ${esc(loc.file)}${loc.line ? ":" + loc.line : ""}${loc.section ? " [" + esc(loc.section) + "]" : ""}</p>` : ""}
     <p><b>Suggestion:</b> ${esc(loc.hint)}</p>
     ${changed.length ? `<p>Files changed in this session: ${esc(changed.join(", "))}. <b>Restore</b> puts back the versions from before this session (from the backups) and restarts Klipper.</p>` : ""}`;
@@ -1590,26 +1755,25 @@ async function restartAndWatch(force) {
 }
 async function restoreSession() {
   const first = new Map();
-  for (const x of SESSION) if (!first.has(x.rel)) first.set(x.rel, x);
+  for (const x of SESSION) if (x.side === RUNS() && !first.has(x.rel)) first.set(x.rel, x);
   RESTORING = true;
   const done = [];
   try {
     for (const [rel, x] of first) {
       if (x.backup) {
         busy("Restoring " + rel + "...");
-        const t = await api("/api/sbc_get?path=" + encodeURIComponent(x.backup));
-        const r = await api("/api/save?path=" + encodeURIComponent(rel), { method: "POST", body: t });
-        if (r.backup) LISTS.backups.push(r.backup);
+        const t = await api("/api/get?side=" + x.side + "&path=" + encodeURIComponent(x.backup));
+        const r = await api("/api/save?side=" + x.side + "&path=" + encodeURIComponent(rel), { method: "POST", body: t });
         done.push(rel);
       } else {                        // created in this session: remove it again
         busy("Removing " + rel + "...");
-        await api("/api/delete?path=" + encodeURIComponent(rel), { method: "POST" });
+        await api("/api/delete?side=" + x.side + "&path=" + encodeURIComponent(rel), { method: "POST" });
         done.push(rel + " (removed)");
       }
     }
   } catch (e) { busy(); RESTORING = false; await alertBox("Restore", "Restore stopped: " + esc(e.message) + "<br>Restored so far: " + esc(done.join(", "))); return; }
   RESTORING = false;
-  SESSION = [];
+  SESSION = SESSION.filter(x => x.side !== RUNS());
   busy();
   await alertBox("Restore", "Restored: " + esc(done.join(", ")) + "<br>Klipper is restarted now.");
   await loadAll(true, true);
@@ -1619,7 +1783,25 @@ async function restoreSession() {
 /* ---------------- header buttons ---------------- */
 $("#bCheck").onclick = () => loadAll(true);
 $("#optCmt").onchange = e => { OPT.ignoreCmt = e.target.checked; renderFiles(); if (CUR) renderFile(CUR); };
+$("#selL").onchange = e => { const l = e.target.value; changeSides(l, l === RIGHT ? (l === "soc" ? "sbc" : "soc") : RIGHT); };
+$("#selR").onchange = e => { const r = e.target.value; changeSides(r === LEFT ? (r === "soc" ? "sbc" : "soc") : LEFT, r); };
+$("#bCalib").onclick = async () => {
+  if (!Object.keys(FILES).length) await loadAll(true);
+  if (!calibRows("printer.cfg").length) {
+    const f = FILES["printer.cfg"];
+    await alertBox("Compare Calibrations", !f || f.left == null || f.work == null ? "printer.cfg is not on both sides: press Check diff." : "There are no saved calibrations (SAVE_CONFIG) on the two sides.");
+    return;
+  }
+  CUR = "printer.cfg"; OPEN = null; MERGE = null; EDIT = null;
+  renderFiles(); renderFile(CUR);
+  setTimeout(() => { const c = $("#calib"); if (c) c.scrollIntoView({ block: "start" }); }, 0);     // after the panel of the config check
+};
+$("#bSwap").onclick = () => changeSides(RIGHT, LEFT);
 $("#bRestart").onclick = async () => {
+  if (RIGHT !== RUNS()) {
+    await alertBox("Restart Klipper", `Klipper runs on the ${NAMES[RUNS()]} now, and the @R@ is on the right: the @R@ reads its config when the printer goes to that mode.<br>To restart the Klipper of the ${NAMES[RUNS()]}, put it on the right.`);
+    return;
+  }
   let st = "unknown";
   try { st = (await api("/api/state")).state; } catch (e) {}
   if (st === "printing" || st === "paused") { await alertBox("Restart Klipper", `Printer state: <b>${esc(st)}</b>: Klipper is not restarted while printing.`); return; }
@@ -1632,7 +1814,7 @@ $("#bRestart").onclick = async () => {
        : `<p>&#10004; No errors found${VALID.warns ? `, ${VALID.warns} warning(s)` : ""}.</p>`;
   html += shown.slice(0, 40).map((x, i) => issueHtml(x, i, true)).join("") + (shown.length > 40 ? `<p>... ${shown.length - 40} more: see Problems.</p>` : "");
   if (dirty.length) html += `<div class="wl">&#9888; Not saved yet (not checked, Klipper won't see them): ${esc(dirty.join(", "))}</div>`;
-  const r = await modal("Restart Klipper on the SBC", html, [["Cancel", false], ["Show problems", "show"], [VALID.errors ? "Restart anyway" : "Restart", true, VALID.errors ? "danger" : "primary"]],
+  const r = await modal("Restart Klipper on the @R@", html, [["Cancel", false], ["Show problems", "show"], [VALID.errors ? "Restart anyway" : "Restart", true, VALID.errors ? "danger" : "primary"]],
     body => bindGo(body, shown));
   if (r === "show") { renderProblems(); return; }
   if (r !== true) return;
@@ -1650,19 +1832,19 @@ $("#bSettings").onclick = async () => {
   const cur = textSize();
   const sizes = [-2, -1, 0, 1, 2, 3, 4, 5, 6, 8, 10].map(v => `<option value="${v}"${v === cur ? " selected" : ""}>${v > 0 ? "+" : ""}${v}${v === 2 ? " (default)" : ""}</option>`).join("");
   const html = `<label class="f">Text size (this browser only)</label><select id="s_fd" style="background:#101216;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px">${sizes}</select>
-    <label class="f">SoC repository (owner/repo)</label><input type="text" id="s_repo" value="${esc(s.repo)}">
+    <label class="f">Repository (owner/repo)</label><input type="text" id="s_repo" value="${esc(s.repo)}">
     <label class="f">Branch / tag</label><input type="text" id="s_ref" value="${esc(s.ref)}">
     <label class="f">Config folder in the repository</label><input type="text" id="s_subdir" value="${esc(s.subdir)}">
-    <label class="f keep">SBC Moonraker URL, tunneled mode (empty: the tunnel's, from oc-plugin). In SoC mode the Creator's own Moonraker is used.</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
+    <label class="f">Moonraker URL of the SBC (empty: found by itself)</label><input type="text" id="s_moon" value="${esc(s.moonraker)}">
     <label class="f">Moonraker API key (only if required)</label><input type="password" id="s_key" value="${esc(s.apikey)}">
-    <label class="f">Override file on the SBC (your own settings, included last in printer.cfg)</label><input type="text" id="s_ovr" value="${esc(OVR())}">
+    <label class="f">Override file (your own settings, included last in printer.cfg)</label><input type="text" id="s_ovr" value="${esc(OVR())}">
     <label class="f">Files / folders to ignore, one per line (* = any name, ** = any folders; hidden .folders are always ignored)</label>
     <textarea id="s_ign" style="min-height:110px">${esc(ignoreList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_ignDef" type="button">Restore defaults</button></div>
-    <label class="f keep"><span class="dot s-ro"></span>Read-only, tunneled mode: what is different on purpose between SoC and SBC. It is shown, but nothing can be copied. One per line: <b>[gcode_macro NAME]</b> or <b>[section]</b> for the whole block, or the text of a single line (* = anything)</label>
+    <label class="f"><span class="dot s-ro"></span>Read-only: what is different on purpose between SoC and SBC. It is shown, but nothing can be copied. One per line: <b>[gcode_macro NAME]</b> or <b>[section]</b> for the whole block, or the text of a single line (* = anything)</label>
     <textarea id="s_ro" style="min-height:90px">${esc(readonlyList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_roDef" type="button">Restore defaults</button></div>
-    <label class="f keep">Creator path = SBC path, one pair per line (tunneled mode: Creator paths are rewritten for the SBC; a line still holding /usr/data or /usr/prog is not copied)</label>
+    <label class="f">SoC path = SBC path, one pair per line. They are translated in both ways; a line with a path that is not here is not copied</label>
     <textarea id="s_paths" style="min-height:130px">${esc(pathList().map(x => x[0] + "=" + x[1]).join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_pathsDef" type="button">Restore defaults</button></div>
     <p style="color:var(--dim);font-size:calc(12px + var(--fd))">oc-cfg-sync ${esc(s.version)}, curl: ${esc(s.curl || "MISSING")}</p>`;
@@ -1685,7 +1867,7 @@ $("#bSettings").onclick = async () => {
     if (v.readonly.length > 4000) { await alertBox("Settings", "Read-only list: too long. Use * to join similar entries."); return false; }
     const pl = $("#s_paths").value.split("\n").map(x => x.trim()).filter(Boolean);
     const badP = pl.find(x => !/^[^=\s]+=[^=\s]+$/.test(x) || /[,"'`\\]/.test(x));
-    if (badP) { await alertBox("Settings", `Path pairs: one <b>creator=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
+    if (badP) { await alertBox("Settings", `Path pairs: one <b>soc=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
     const tilde = pl.find(x => x.includes("~"));
     if (tilde) { await alertBox("Settings", `Path pairs: use <b>$HOME</b>, not ~:<pre>${esc(tilde)}</pre>`); return false; }
     v.paths = pl.join(",") === defaultPaths().map(x => x[0] + "=" + x[1]).join(",") ? "" : pl.join(",");
@@ -1700,33 +1882,61 @@ $("#bSettings").onclick = async () => {
   if (Object.values(FILES).some(f => f.dirty)) renderFiles(); else await loadAll(false);
   alertBox("Settings", "Saved. Repository or Moonraker changes need <b>Check diff</b>.");
 };
-$("#bBackups").onclick = async () => {
-  if (!LISTS) LISTS = await api("/api/list");
+const backupDate = k => k.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/, "$1-$2-$3 $4:$5:$6");
+async function clean(what, date, title, text) {
+  if (!await confirmBox(title, text + "<p><b>They are deleted for good: this cannot be undone.</b></p>", "Delete", "danger")) return;
+  busy("Deleting...");
+  try {
+    const r = await api("/api/clean?side=" + RIGHT + "&what=" + what + (date ? "&date=" + date : ""), { method: "POST" });
+    LISTS.backups = r.backups; LISTS.leftovers = r.leftovers;
+    if (what === "backups") SESSION = SESSION.filter(x => x.side !== RIGHT || (x.backup && r.backups.includes(x.backup)));
+    busy();
+  } catch (e) { busy(); await alertBox("Delete", esc(e.message)); }
+}
+async function showBackups() {
+  if (!LISTS) LISTS = await api("/api/list?" + q2());
   const groups = {};
   for (const b of LISTS.backups) { const m = /^oc-cfg-sync-backup\/([^/]+)\/(.+)\.bak$/.exec(b); if (m) (groups[m[1]] = groups[m[1]] || []).push({ path: b, orig: m[2] }); }
   const keys = Object.keys(groups).sort().reverse();
-  if (!keys.length) return alertBox("Backups", "No backups yet. They are stored on the SBC in config/oc-cfg-sync-backup/.");
-  const html = keys.map(k => `<p><b>${esc(k.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/, "$1-$2-$3 $4:$5:$6"))}</b></p>` +
-    groups[k].map(b => `<div style="margin-left:12px">${esc(b.orig)} <button data-bv="${esc(b.path)}">View</button> <button data-br="${esc(b.path)}" data-bo="${esc(b.orig)}">Restore...</button></div>`).join("")).join("");
+  const conf = LISTS.leftovers.filter(x => x.endsWith(".conflict")), mine = LISTS.leftovers.filter(x => !x.endsWith(".conflict"));
+  const files = (l, what) => l.map(x => `<div style="margin-left:12px">${esc(x)} <button data-bv="${esc(x)}">View</button></div>`).join("") + `<p><button class="danger" data-bc="${what}">Delete these ${l.length} file(s)...</button></p>`;
+  let html = keys.length ? `<p><button class="danger" data-bc="all">Delete all the backups (${LISTS.backups.length})...</button></p>` +
+    keys.map(k => `<p><b>${esc(backupDate(k))}</b> <button class="danger" data-bc="date" data-bd="${esc(k)}">Delete...</button></p>` +
+    groups[k].map(b => `<div style="margin-left:12px">${esc(b.orig)} <button data-bv="${esc(b.path)}">View</button> <button data-br="${esc(b.path)}" data-bo="${esc(b.orig)}">Restore...</button></div>`).join("")).join("")
+    : `<p>No backups. They are stored on the @R@ in config/oc-cfg-sync-backup/.</p>`;
+  if (conf.length) html += `<h3 class="ifile">.conflict</h3><p style="color:var(--dim)">The OpenCreator updater could not merge an update with your changes, and wrote the attempt here. Klipper does not read them.</p>` + files(conf, "conflict");
+  if (mine.length) html += `<h3 class="ifile">.mine, .before-save-fix</h3><p style="color:var(--dim)">Your own version of a file, kept by the OpenCreator updater before it replaced or repaired it.</p>` + files(mine, "mine");
+  const tested = SESSION.some(x => x.side === RIGHT) ? `<div class="wl">&#9888; You changed files on the @R@ and Klipper has not started with them yet. Without the backups you cannot go back: better restart Klipper first.</div>` : "";
+  let close = null;
   const onOpen = body => {
+    close = () => body.closest(".modal-bg").remove();
+    body.querySelectorAll("[data-bc]").forEach(b => b.onclick = async () => {
+      const k = b.dataset.bc, d = b.dataset.bd;
+      if (k === "all") await clean("backups", "", "Delete the backups", `${tested}<p>All the ${LISTS.backups.length} backup file(s) on the @R@, of ${keys.length} date(s).</p>`);
+      else if (k === "date") await clean("backups", d, "Delete a backup", `${tested}<p>The backup of <b>${esc(backupDate(d))}</b> on the @R@:</p><pre>${esc(groups[d].map(x => x.orig).join("\n"))}</pre>`);
+      else if (k === "conflict") await clean(k, "", "Delete the .conflict files", `<pre>${esc(conf.join("\n"))}</pre><p>Your files stay as they are: this does not put the update in them.</p>`);
+      else await clean(k, "", "Delete the copies of the updater", `<pre>${esc(mine.join("\n"))}</pre><div class="wl">&#9888; They hold your own changes from before an update: check that you do not need them.</div>`);
+      close(); showBackups();
+    });
     body.querySelectorAll("[data-bv]").forEach(b => b.onclick = async () => {
-      try { const t = await api("/api/sbc_get?path=" + encodeURIComponent(b.dataset.bv)); alertBox(b.dataset.bv, `<pre>${esc(t)}</pre>`); } catch (e) { alertBox("Error", esc(e.message)); }
+      try { const t = await api(onRight("get", b.dataset.bv)); alertBox(b.dataset.bv, `<pre>${esc(t)}</pre>`); } catch (e) { alertBox("Error", esc(e.message)); }
     });
     body.querySelectorAll("[data-br]").forEach(b => b.onclick = async () => {
       let t;
-      try { t = await api("/api/sbc_get?path=" + encodeURIComponent(b.dataset.br)); } catch (e) { return alertBox("Error", esc(e.message)); }
+      try { t = await api(onRight("get", b.dataset.br)); } catch (e) { return alertBox("Error", esc(e.message)); }
       const rel = b.dataset.bo, cur = FILES[rel] ? FILES[rel].orig : null;
-      if (!await confirmBox("Restore " + rel, `Put this backup back on the SBC as <b>${esc(rel)}</b> (the current file is backed up first).${cur != null ? unifiedHtml(cur.replace(/\n$/, "").split("\n"), t.replace(/\n$/, "").split("\n")) : `<pre>${esc(t)}</pre>`}`, "Restore", "danger")) return;
+      if (!await confirmBox("Restore " + rel, `Put this backup back on the @R@ as <b>${esc(rel)}</b> (the current file is backed up first).${cur != null ? unifiedHtml(cur.replace(/\n$/, "").split("\n"), t.replace(/\n$/, "").split("\n")) : `<pre>${esc(t)}</pre>`}`, "Restore", "danger")) return;
       const r = await doSave(rel, t);
       if (!r) return;
       if (FILES[rel]) { FILES[rel].orig = FILES[rel].work = t; FILES[rel].dirty = false; }
-      else FILES[rel] = { soc: null, orig: t, work: t, dirty: false };
+      else FILES[rel] = { left: null, orig: t, work: t, dirty: false };
       renderFiles(); if (CUR === rel) renderFile(rel);
-      alertBox("Restored", esc(rel) + " restored. Restart Klipper to use it.");
+      alertBox("Restored", esc(rel) + " restored. @AFTER@");
     });
   };
-  modal("Backups (on the SBC)", html, [["Close", true]], onOpen);
-};
+  modal("Backups on the @R@", html, [["Close", true]], onOpen);
+}
+$("#bBackups").onclick = showBackups;
 
 /* every file with unsaved changes, one after the other (each shows its changes and asks) */
 async function saveAll() {
@@ -1742,7 +1952,7 @@ $("#bSaveAll").onclick = saveAll;
 /* ---------------- start ---------------- */
 (async () => {
   try { SETTINGS = await api("/api/settings"); $("#ver").textContent = "v" + SETTINGS.version; } catch (e) {}
-  try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); }
+  try { RULES = await api("/api/rules"); applyMode(SETTINGS.mode); applySides(...keptSides()); }
   catch (e) { return alertBox("Error", "Cannot load rules.json: " + esc(e.message)); }
   await loadAll(false);
   watch();
@@ -1775,9 +1985,9 @@ function watch() {
   setTimeout(tick, WATCH_MS);
 }
 async function restart(s) {
-  // still nothing: wait for the Creator to come back
+  // still nothing: wait for the printer to come back
   while (!s) {
-    busy("The Creator does not answer (restarting?): waiting, the page reloads by itself...");
+    busy("The printer does not answer (restarting?): waiting, the page reloads by itself...");
     await new Promise(r => setTimeout(r, WATCH_MS / 6));
     s = await probe();
   }
