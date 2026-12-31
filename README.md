@@ -106,10 +106,10 @@ Update: `oc-plugin update oc-cfg-sync`. Remove: `oc-plugin remove oc-cfg-sync`.
 
 ```
 http://<printer-ip>:8791/
-http://opencreatorsoc.local:8791/      (with opencreator-mdns)
+http://<printer IP>:8791/
 ```
 
-The manifest has `"open_link": "http://opencreatorsoc.local:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
+The manifest has `"open_link": "http://<printer IP>:8791"`, so dashboards that read it (for example the api-server dashboard) show a button that opens the page.
 
 The header shows the version of the daemon.
 
@@ -673,17 +673,17 @@ machines, and installs the missing ones:
 
 | Machine | Plugin | What it is for |
 |---|---|---|
-| Creator 5 (SoC) | [opencreator-mdns](https://github.com/pappicio/opencreator-mdns) | the name `opencreatorsoc.local` |
 | Creator 5 (SoC) | [api-server](https://github.com/pappicio/api-server) | dashboard of the Creator, SoC / tunneled switch, sync with the SBC |
 | SBC | [oc-plugin manager for SBC](https://github.com/pappicio/oc-plugin-manager-for-SBC-) | `oc-plugin` on the SBC: installs and starts its plugins |
 | SBC | [oc-tunneled-mode-monitor](https://github.com/pappicio/oc-tunneled-mode-monitor) | dashboard of the SBC, SoC / tunneled switch, sync with the Creator |
-| SBC | [oc-tunneled-mdns](https://github.com/pappicio/oc-tunneled-mdns) | the name `opencreatorsbc.local` |
+
+The two machines find each other with OpenCreator's own link ([oc-plugin link](https://opencreatorcfw.github.io/cfw/rpi-klipper/link/)): mDNS is not needed any more. The plugins opencreator-mdns and oc-tunneled-mdns are removed when all the plugins on both machines are up to date.
 
 For itself, this plugin also installs or checks:
 
 - Entware `curl` with HTTPS, if missing
 
-- **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when `opencreatorsbc.local` answers), user `[pi]`,
+- **At install** it asks if an SBC is connected. If yes, it asks IP address (suggested when the two are linked), user `[pi]`,
   SSH port `[22]` and password. Without an SBC, only the Creator side is installed.
 - What is already there is updated only when its repository has a newer version; its settings stay. The password goes to `ssh` only and is not stored.
 - **An update** asks for the other machine only if something is missing there or too old.
