@@ -14,7 +14,7 @@ COPIED="$("$PY" -I "$SCRIPT_DIR/app/import_settings.py" "$DATA" 2>/dev/null || t
 if [ -n "$COPIED" ]; then ( echo "$COPIED" > /dev/tty ) 2>/dev/null || echo "$COPIED"; fi
 # one Config Sync is enough: stop if the SBC has its own
 sh "$SCRIPT_DIR/scripts/oc-side.sh" only oc-tunneled-cfg-sync "Config Sync" 8791 "${1:-}"
-# Other side (SoC / SBC), mDNS, API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
+# Other side (SoC / SBC), API Server and Mode Monitor: asks, and installs only what is missing. Never fatal.
 OC_PEER_OUT="$(mktemp 2>/dev/null || echo "/tmp/oc-peer.$$")"; export OC_PEER_OUT    # its answers, for the SBC step below
 OC_PEER_KEEP=1 sh "$SCRIPT_DIR/scripts/oc-peer.sh" soc "${1:-}" || true
 if [ "${1:-}" != --update ]; then

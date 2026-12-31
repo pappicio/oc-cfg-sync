@@ -35,7 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION     "1.6.0"
+#define VERSION     "1.7.0"
 #define TUNNEL_MARK "/usr/data/opencreator/tunneled/tunneled.sh"
 #define SOC_MOON    "http://127.0.0.1:7125"
 #define SOC_CONFIG  "/usr/data/opencreator/klipper/config"
