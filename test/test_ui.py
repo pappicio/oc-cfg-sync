@@ -41,10 +41,14 @@ async def main():
         files3 = [await f.get_attribute("data-rel") for f in await pg.query_selector_all("#files .f")]
         check("restore defaults shows them again", any(x.startswith("ace/") for x in files3))
         # path pairs from Settings
+        line = "    M118 [MY_START SOC] Mesh: {X}  # MY_SOC"
+        there = line.replace(" SOC]", " Tunneled]")
+        check("SOC and Tunneled by default", await pg.evaluate("l => xform([l], '')[0]", line) == there)
+        check("and back", await pg.evaluate("l => { const d = DIR; DIR = 'rev'; applyPaths(); const o = xform([l], '')[0]; DIR = d; applyPaths(); return o; }", there) == line)
         await pg.click("#bSettings"); await pg.wait_for_selector("#s_paths")
         pv = await pg.input_value("#s_paths")
         check("settings shows path pairs", "/usr/prog/moonraker/moonraker-env=$HOME/moonraker-env" in pv)
-        await pg.fill("#s_paths", pv + "\n/usr/data/opencreator/startup=$HOME/oc-startup\nC5_PRINT_START SOC = C5_PRINT_START TUNNELED\n100% a=50% b")
+        await pg.fill("#s_paths", pv + "\n/usr/data/opencreator/startup=$HOME/oc-startup\nC5_PRINT_START SOC=C5_PRINT_START TUNNELED\n100% a=50% b")
         await pg.click(".modal-bg .mf button.primary")
         await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
         st = await pg.evaluate("fetch('api/settings').then(r=>r.json()).then(j=>j.paths)")
@@ -68,6 +72,7 @@ async def main():
         await pg.wait_for_selector(".modal-bg .mb >> text=Saved"); await pg.click(".modal-bg .mf button")
         st = await pg.evaluate("fetch('api/settings').then(r=>r.json()).then(j=>j.paths)")
         check("restore default pairs", st == "")
+        check("the spaces in front are kept", await pg.evaluate("pathList().some(x => x[0] === ' SOC' && x[1] === ' Tunneled')"))
         # read-only list: different on purpose between SoC and SBC, shown but never copied
         await pg.click('#files .f[data-rel="printer.misc.cfg"]')
         row = pg.locator("table.sec tr", has_text="[gcode_macro _OC_FIRST_SETUP]")

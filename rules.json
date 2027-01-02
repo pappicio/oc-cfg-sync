@@ -40,6 +40,10 @@
     [
       "/usr/data/power_loss_recovery.json",
       "$HOME/printer_data/power_loss_recovery.json"
+    ],
+    [
+      " SOC",
+      " Tunneled"
     ]
   ],
   "serial_map": {
