@@ -313,7 +313,9 @@ new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) r
 let PATHS = [];
 // SoC path = SBC path pairs: from Settings if set there, else the rules' defaults
 const defaultPaths = () => (RULES_ALL || RULES).path_map || [];
-const pathList = () => SETTINGS.paths ? SETTINGS.paths.replace(/~\//g, "$HOME/").split(",").map(x => x.split("=")).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
+const packPair = x => x.replace(/%/g, "%25").replace(/ /g, "%20");              // settings hold no spaces
+const unpackPair = x => x.replace(/%20/g, " ").replace(/%25/g, "%");
+const pathList = () => SETTINGS.paths ? SETTINGS.paths.replace(/~\//g, "$HOME/").split(",").map(x => x.split("=").map(unpackPair)).filter(x => x.length === 2 && x[0] && x[1]) : defaultPaths();
 function applyPaths() {
   if (DIR !== "rev") { PATHS = DIR === "same" ? [] : pathList().slice().sort((a, b) => b[0].length - a[0].length); return; }
   // backwards: the SBC side is written $HOME/x, ~/x or /home/<user>/x; the name must end there (klipper, not klipper-x)
@@ -1844,7 +1846,7 @@ $("#bSettings").onclick = async () => {
     <label class="f"><span class="dot s-ro"></span>Read-only: what is different on purpose between SoC and SBC. It is shown, but nothing can be copied. One per line: <b>[gcode_macro NAME]</b> or <b>[section]</b> for the whole block, or the text of a single line (* = anything)</label>
     <textarea id="s_ro" style="min-height:90px">${esc(readonlyList().join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_roDef" type="button">Restore defaults</button></div>
-    <label class="f">SoC path = SBC path, one pair per line. They are translated in both ways; a line with a path that is not here is not copied</label>
+    <label class="f">SoC path = SBC path, one pair per line. They are translated in both ways; a line with a path that is not here is not copied. Any other text works too, e.g. <b>PRINT_START SOC=PRINT_START TUNNELED</b></label>
     <textarea id="s_paths" style="min-height:130px">${esc(pathList().map(x => x[0] + "=" + x[1]).join("\n"))}</textarea>
     <div style="text-align:right"><button id="s_pathsDef" type="button">Restore defaults</button></div>
     <p style="color:var(--dim);font-size:calc(12px + var(--fd))">oc-cfg-sync ${esc(s.version)}, curl: ${esc(s.curl || "MISSING")}</p>`;
@@ -1865,12 +1867,12 @@ $("#bSettings").onclick = async () => {
     if (badR) { await alertBox("Settings", `Read-only list: <b>[section]</b>, or the text of a line (not a comment, not only *):<pre>${esc(badR)}</pre>`); return false; }
     v.readonly = ro.join("\n") === defaultReadonly().join("\n") ? "" : packReadonly(ro) || "-";
     if (v.readonly.length > 4000) { await alertBox("Settings", "Read-only list: too long. Use * to join similar entries."); return false; }
-    const pl = $("#s_paths").value.split("\n").map(x => x.trim()).filter(Boolean);
-    const badP = pl.find(x => !/^[^=\s]+=[^=\s]+$/.test(x) || /[,"'`\\]/.test(x));
-    if (badP) { await alertBox("Settings", `Path pairs: one <b>soc=sbc</b> per line, no spaces, commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
+    const pl = $("#s_paths").value.split("\n").map(x => x.split("=").map(y => y.trim()).join("=")).filter(Boolean);
+    const badP = pl.find(x => !/^[^=]+=[^=]+$/.test(x) || /[,"'`\\]/.test(x));
+    if (badP) { await alertBox("Settings", `Path pairs: one <b>soc=sbc</b> per line, no commas or quotes:<pre>${esc(badP)}</pre>`); return false; }
     const tilde = pl.find(x => x.includes("~"));
     if (tilde) { await alertBox("Settings", `Path pairs: use <b>$HOME</b>, not ~:<pre>${esc(tilde)}</pre>`); return false; }
-    v.paths = pl.join(",") === defaultPaths().map(x => x[0] + "=" + x[1]).join(",") ? "" : pl.join(",");
+    v.paths = pl.join(",") === defaultPaths().map(x => x[0] + "=" + x[1]).join(",") ? "" : pl.map(packPair).join(",");
     try {
       await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(v).toString() });
       return true;

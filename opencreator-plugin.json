@@ -1,7 +1,7 @@
 {
   "id": "oc-cfg-sync",
   "name": "OpenCreator Config Sync",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Web compare (port 8791) of the Klipper configs of opencreator-fs, the printer and the SBC, two at a time and in both directions, by sections, macros and calibrations; writes only after confirmation, with backups. Provided as is, without any warranty: the author accepts no liability of any kind for any damage. Whoever installs or uses it does so at their own risk and under their own full responsibility.",
   "install_on": "printer",
   "requires": {
